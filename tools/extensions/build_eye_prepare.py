@@ -154,7 +154,7 @@ echo BACKUP=$backup
 def build(payload, output):
     payload, output = Path(payload), Path(output)
     manifest = json.loads((payload / "manifest.json").read_text())
-    if manifest.get("profile") not in ("eye-yunet32", "eye28-native"):
+    if manifest.get("profile") not in ("eye-yunet32", "eye28-native", "portrait6"):
         raise ValueError("Wrong profile")
     files = manifest["files"]
     for f in files:

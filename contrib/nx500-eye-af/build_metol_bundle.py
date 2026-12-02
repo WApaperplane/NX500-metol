@@ -17,13 +17,17 @@ import shutil
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT_LIB = HERE / 'out/nxl-eye-af-yunet.so'
 PROFILES = {'nxl-eye-af-yunet.so': 'eye-yunet32', 'nxl-eye-af.so': 'eye28-native'}
+# 库名无法区分后端：portrait6 的产物同样叫 nxl-eye-af.so，按名字猜会记成
+# eye28-native（"未改动的上游算法"），那是假账。这类库必须 --profile 显式指定。
+KNOWN_PROFILES = ('eye28-native', 'eye-yunet32', 'portrait6')
+YUNET_PROFILES = ('eye-yunet32', 'portrait6')
 
 
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def files_for(lib):
+def files_for(lib, profile):
     files = {
         lib.name: lib,
         'claim.arm': HERE / 'out/claim.arm',
@@ -34,7 +38,7 @@ def files_for(lib):
         'LICENSE': HERE / 'LICENSE',
     }
     # The YuNet notices describe a model that the native build does not contain.
-    if 'yunet' in lib.name:
+    if profile in YUNET_PROFILES:
         files['YUNET-LICENSE.txt'] = HERE / 'model/YUNET-LICENSE.txt'
         files['YUNET.md'] = HERE / 'model/YUNET.md'
     return files
@@ -45,6 +49,8 @@ def main():
     p.add_argument('--output', type=pathlib.Path, required=True)
     p.add_argument('--lib', type=pathlib.Path, default=DEFAULT_LIB,
                    help='library to ship; its file name selects the profile')
+    p.add_argument('--profile', choices=KNOWN_PROFILES, default=None,
+                   help='override the profile derived from the library file name')
     a = p.parse_args()
     out = a.output.resolve()
     lib = a.lib.resolve()
@@ -52,7 +58,8 @@ def main():
         raise SystemExit('Output already exists; choose a new directory')
     if lib.name not in PROFILES:
         raise SystemExit('Unsupported library name: ' + lib.name)
-    FILES = files_for(lib)
+    profile = a.profile or PROFILES[lib.name]
+    FILES = files_for(lib, profile)
     missing = [str(path) for path in FILES.values() if not path.is_file()]
     if missing:
         raise SystemExit('Missing inputs: ' + ', '.join(missing))
@@ -79,7 +86,7 @@ def main():
     (out / 'verify-payload.sh').write_text('\n'.join(checks) + '\n', encoding='utf-8', newline='\n')
     manifest = {'schema': 1, 'upstream': 'WApaperplane/NX500-metol@4a64b061d41da0701f303646cea096daf61c0b93',
                 'sha256': hashes, 'verifier_sha256': digest(out / 'verify-payload.sh')}
-    manifest.update(schema_version=1, profile=PROFILES[lib.name], model='NX500', firmware='1.12',
+    manifest.update(schema_version=1, profile=profile, model='NX500', firmware='1.12',
                     target_root='/usr/local/lib/nx-eye-af', camera_install_requested=False)
     manifest['files'] = [{'path': name, 'sha256': h,
                           'mode': '0755' if name.endswith(('.sh', '.arm')) else '0644'}
