@@ -19,25 +19,53 @@
 
 - `metol-extensions/portrait6/`：0.4.1 的 `portrait6`（含 3 组权重 892 KB）+ `af-normal` + `common` + `core` 源码入库，1.7 MB，附 `README.md` / `NOTICE.md`。
 - `metol-extensions/rvf-pc/`：Windows 首连工具 3 文件入库（参考实现）。
-- 未修改任何现有运行路径，未产出新二进制，**包内容与 1.15.10 一致**。
+- **工具链与依赖解阻塞**：Zig 0.13.0 落在 `E:/tools/zig/zig-windows-x86_64-0.13.0/`；机身 6 个 stock libs 已取回并入库
+  `portrait6/stock-libs/`（1.87 MB，全部 `e_machine=ARM`）；`libcompiler_rt.a` 通过一次 `-shared` 链接触发生成。
+- **M1 眼库构建成功**：`out/nxl-eye-af.so` 453,084 B / sha256 `105e71cb…88e1c4`，三个 SDIC 符号齐、
+  `.ARM.exidx`@0x500 < `.rel.dyn`@0xf90（满足 NX500 加载器把 `DT_REL` 与 `DT_JMPREL` 合并 eager binding 的约束）。
+  与上游成品 `f26a2621…` 逐节比对：`.rodata` 逐字节相同、三函数 size 相同，差异只在 compiler_rt。
+- **真机只读验证（无写入）**：`LD_PRELOAD` + `busybox true` → rc=0；`probe.arm` 对上/下游两个库
+  `dlopen(RTLD_NOW)` 均 `DLOPEN_OK`、3 符号全中、`missing=0`，符号地址与静态 vaddr 严格对应。
+- **PC 侧回放全绿**：把生产 `.so` 原样装进 Unicorn 跑真实重定位/TLS/thunk，7 个用例 PASS、写审计干净；
+  ARM 二进制与 x86-64 主机构建出**逐位相同的框**。见 `portrait6/README.md`「验证（PC 侧）」。
+- 未修改任何现有运行路径，未向相机写入任何文件，**包内容与 1.15.10 一致**。
 
 ## 三、阻塞项
 
-| 阻塞 | 影响 | 解法 |
+| 阻塞 | 影响 | 状态 |
 |---|---|---|
-| Zig 0.13.0 不在本机（原 `D:` 已删除） | 无法交叉编译 | 下载 zig-windows-x86_64-0.13.0 到 `E:/tools/zig/` |
-| NX500 1.12 stock libs 缺（`libc.so.6` 等 4 个） | 链接失败 | 相机开机后 `scp /lib/lib{c,dl,rt,m}.so*`；或从 rootfs 镜像提取 |
-| 相机离线（`.104/.106/.107` 22 端口全闭） | 无法取库、无法真机验证 | 开一次 Wi-Fi |
-| 上游哈希门 | 守卫链按 sha256 认库 | 新库必须重算并写入 `verify-payload.sh` 清单 |
+| Zig 0.13.0 不在本机（原 `D:` 已删除） | 无法交叉编译 | **已解**：`E:/tools/zig/zig-windows-x86_64-0.13.0/zig.exe` |
+| NX500 1.12 stock libs 缺 | 链接失败 | **已解**：`portrait6/stock-libs/`（6 个） |
+| 相机离线 | 无法取库/真机验证 | **已解**：`.104` 在线，只读取库 |
+| 上游哈希门 | 守卫链按 sha256 认库 | 待 M1 上机时重算 `verify-payload.sh` 清单 |
+| **上机风险未消** | 接管 3 个 SDIC 符号，判错会打断取景 | 用户已明确「先不装入」（此前两次装入导致崩溃重装）；需先补真机 CPU p95 与小脸行为实测 |
 
 ## 四、分期与验收
 
 ### M1 眼控 AF（YuNet）
 
-1. 构建 `nxl-eye-af.so`（参数见 `metol-extensions/portrait6/README.md`）。
-2. ARM 回放：跑上游 `tests/` 与我们的 `contrib/nx500-eye-af/tests`，要求眼框稳定序列 0 次全脸误发布。
-3. 打包进 EYE28 载荷（替换眼库，不改 `prepare.sh` 逻辑），重算 `payload.sha256`。
-4. 真机：`RESULT=PREPARED_NOT_ARMED` → 冷启动 → 人眼框覆盖单眼三张连拍。
+1. ~~构建 `nxl-eye-af.so`~~ —— **已完成**，参数见 `metol-extensions/portrait6/README.md`。
+2. ~~ARM 回放~~ —— **已完成**（PC 侧 Unicorn 回放生产 `.so`，非机身）：7 用例 PASS，
+   `enroll` 次数/顺序/分数/槽位、两趟 `sdic_fd_scan` 返回值、`write audit: clean` 全部对上。
+3. 打包进 EYE28 载荷（替换眼库，不改 `prepare.sh` 逻辑），重算 `payload.sha256`。**未做**。
+4. 真机：`RESULT=PREPARED_NOT_ARMED` → 冷启动 → 人眼框覆盖单眼三张连拍。**未做**。
+
+**已确认的行为契约（回放实测）**
+
+| 场景 | `sdic_fd_scan` 首趟返回 | 原厂 scan 是否执行 | enroll |
+|---|---|---|---|
+| 门关（人脸检测关闭） | 0（转调原厂） | 是，2 次 | 0 |
+| 门开，单脸 200 px | 6 | 否 | 1 框 × 6 |
+| 门开，双脸 | 12 | 否 | 2 框 × 6 |
+| 门开，无脸 / 脸太小 | 0 | 否 | 0 |
+| 同一帧第二趟 scan | 0（`scope.enrolled` 去重） | 否 | 0 |
+
+**新增风险（回放发现，上机前必须决策）**
+
+- 96×64 头只在**脸高 ≳130 px** 时过阈值（0.25 归一化）；200 px 得 0.71、340 px 掉回 0.14。
+- 脸小时靠 `FACE_ZOOM`(下中 270×180，放大 1.56×) → `FACE_CONFIRM`(64×64) 救回，**每 3 次回调才 enroll 一次**。
+- 接管窗口内无框时 `sdic_fd_scan` 一律返回 0 ⇒ 原厂在这帧看到的是「零张脸」。也就是这个库把原厂的
+  人脸检测**替换**掉而不是**增强**：只要模型没框，原厂框也不存在。M1 若上机，人脸 AF 的退化会先于改进出现。
 
 **验收**：三张 JPEG 的原厂 AF 区域都落在同一只眼上；CPU p95 不高于现有 EYE28。
 

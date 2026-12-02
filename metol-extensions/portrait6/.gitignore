@@ -1,0 +1,9 @@
+# Everything here is derived: rebuild with fixtures/build.py before running the
+# replay. The source portraits under fixtures/src are local only as well, so a
+# fresh clone has to supply its own face photos.
+fixtures/*.nv12
+fixtures/*.png
+fixtures/manifest.json
+fixtures/src/
+# Host build output and the deployed library.
+out/
