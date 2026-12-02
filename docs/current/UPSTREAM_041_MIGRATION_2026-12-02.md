@@ -47,7 +47,9 @@
 1. ~~构建 `nxl-eye-af.so`~~ —— **已完成**，参数见 `metol-extensions/portrait6/README.md`。
 2. ~~ARM 回放~~ —— **已完成**（PC 侧 Unicorn 回放生产 `.so`，非机身）：7 用例 PASS，
    `enroll` 次数/顺序/分数/槽位、两趟 `sdic_fd_scan` 返回值、`write audit: clean` 全部对上。
-3. 打包进 EYE28 载荷（替换眼库，不改 `prepare.sh` 逻辑），重算 `payload.sha256`。**未做**。
+3. ~~打包进 EYE28 载荷（替换眼库，不改 `prepare.sh` 逻辑），重算 `payload.sha256`~~ —— **已完成**，
+   产出 `_deliverables/portrait6-20261202/`（24 文件，`sha256sum -c` 全 OK，profile=`portrait6`，
+   库 `105e71cb…`，`verify-payload.sh` 重算为 `cce6bf33…`）。
 4. 真机：`RESULT=PREPARED_NOT_ARMED` → 冷启动 → 人眼框覆盖单眼三张连拍。**未做**。
 
 **已确认的行为契约（回放实测）**
@@ -68,6 +70,30 @@
   人脸检测**替换**掉而不是**增强**：只要模型没框，原厂框也不存在。M1 若上机，人脸 AF 的退化会先于改进出现。
 
 **验收**：三张 JPEG 的原厂 AF 区域都落在同一只眼上；CPU p95 不高于现有 EYE28。
+
+### M1 部署侧：布置可做，生效没有入口（12-02）
+
+交付包 `_deliverables/portrait6-20261202/` 复用 `eye28-20261127` 的注入骨架，只换库与 verifier 哈希。
+PC 侧在 WSL 的模拟机身上跑通 32 个用例（`test_server/extensions`，Windows 缺 symlink 权限会 skip，
+所以必须用 WSL）：`prepare install` → `PREPARED_NOT_ARMED` + `BASELINE=t2`、二次 install 被拒、
+`rollback` 干净回收、原厂 unit → `T2_NOT_WIRED`、guards install/withdraw/reinstall、自动回滚。
+
+**卡点：`armed` 没有"只启用眼库"的写入入口。**
+
+- `launch.sh::eligible()` 第一条就是 `$state/armed` 必须存在；没有就裸 `exec "$app"` 走原厂。
+- 全仓唯一写 `armed` 的是 `20-guards/arm-rescue.sh --operator-ready`，它要求
+  p9 的 md5 == `8a669a6a…`，写 `armed`+`capture-origin` 后**`systemctl rescue`** ——
+  这套骨架里 **arm 与快照捕获是同一件事**。
+- `contrib/nx500-eye-af/metol/README.md` 明写：*No such setup, write, rollback or uninstall
+  implementation is provided. Do not create these proofs manually on a camera.*
+
+⇒ 上机能做到第 3 步（核验），相机行为与装前完全一致；第 4 步要么走 `arm-rescue`（快照救援，
+重资产），要么先补一个只写 `armed`/`capture-origin`、不碰 p9 的 `arm-pilot` 并连同 `claim.arm`
+语义一起审。**在此之前不要手工造这两个文件。**
+
+**当前机身前置**：11-28 实测 unit = `5f7824af`（原厂，无 `ExecStartPre`）⇒ 预检 `UNIT_PIN` 必 FAIL，
+`prepare install` 必报 `T2_NOT_WIRED`。要装先跑 `/opt/usr/nx-ks/dicam/dicam_p5_install.sh` 回接 T2，
+再**冷启动一次**让 `ExecStartPre` 真正生效。
 
 ### M2 相位保持
 
