@@ -1,0 +1,7 @@
+{
+    global:
+        _ZN20CFaceDetection_Linux13FaceDetectionEPhiiii;
+        _Z16sdic_fd_find_runPhiiii;
+        _Z12sdic_fd_scanP7PYRAMIDP13DETECTOR_INFOP7SMyRectb;
+    local: *;
+};
