@@ -32,7 +32,14 @@
 #   在 EV_EV.sh（mod_gui 入口）里先跑 mkgui 再起 mod_gui → 菜单与 SD 卡永远同步。
 #=====================================================================
 
-BB=/opt/usr/nx-ks/busybox
+D=/opt/usr/nx-ks
+DATA=${NXWA_DATA_ROOT:-/opt/usr/nxwa-data}
+BB=$D/busybox
+if [ -r "$D/storage-config.sh" ]; then
+  . "$D/storage-config.sh" || exit 1
+elif [ -e "$DATA/storage.conf" ] || [ -L "$DATA/storage.conf" ]; then
+  echo 'REJECT: storage config reader missing' >&2; exit 1
+fi
 # ★ 2026-11-13 统一存储层：易失状态（cur.idx / page.idx / 配方表 / 日志）改走 tmpfs。
 #   $LAB 仍然是 SD —— 但只剩 recipes.json 和 filmlab.conf 这两个真正要跨开机的东西。
 # 注意：`. file` 读不到时 POSIX 非交互 shell 会直接退出，所以先判可读再 source
@@ -46,7 +53,24 @@ command -v nx_swap >/dev/null 2>&1 || nx_swap() {
     rm -f "$2" 2>/dev/null
     mv -f "$1" "$2" 2>/dev/null
 }
-LAB=/mnt/mmc/filmlab
+if [ -n "${FILMLAB_LAB:-}" ]; then
+  LAB=$FILMLAB_LAB
+elif [ "${FILMLAB_STORAGE:-}" = auto ]; then
+  LAB=$(NXWA_FILMLAB_ROOT=/opt/usr/nx-ks sh /opt/usr/nx-ks/filmlab-select.sh) || exit 1
+elif [ "${FILMLAB_STORAGE:-}" = internal ]; then
+  NXWA_FILMLAB_ROOT="$D" sh "$D/filmlab-internal-init.sh" >/dev/null || exit 1
+  LAB=$DATA/filmlab
+elif [ -n "${FILMLAB_STORAGE:-}" ] && [ "$FILMLAB_STORAGE" != sd ]; then
+  echo 'REJECT: invalid FILMLAB_STORAGE' >&2; exit 1
+else
+  LAB=/mnt/mmc/filmlab
+fi
+# Keep the UI and engine on the same explicitly selected library. Paths with
+# whitespace are not supported by the existing recipe parser and launcher.
+case "$LAB" in
+  /*) case "$LAB" in *[!a-zA-Z0-9_./-]*) echo 'REJECT: invalid FILMLAB_LAB' >&2; exit 1 ;; esac ;;
+  *) echo 'REJECT: FILMLAB_LAB must be absolute' >&2; exit 1 ;;
+esac
 RECIPE=$LAB/recipes.json
 LOG=$LAB/last.log
 if [ -f "$RECIPE.nx-prev" ] && command -v nx_recover >/dev/null 2>&1; then
@@ -866,6 +890,9 @@ show)
 # ★ 不叫 reset：`reset` 已是「14 个槽全部恢复出厂并逐槽核对」的重量级维护
 #   命令（见下方 reset 分支），两者语义差得远，不能共用一个词。
 neutral)
+  if [ -f /usr/lib/libnx500_native_features.so ]; then
+    [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || exit 1
+  fi
   if [ "$FILMLAB_PW" != 1 ] || [ ! -x "$PWSEND" ]; then
     echo "REJECT: neutral requires FILMLAB_PW=1, pwsend.arm and verified A2 firmware"
     exit 1
@@ -885,6 +912,9 @@ neutral)
 
 #---------------------------------------------------------------
 apply)
+  if [ -f /usr/lib/libnx500_native_features.so ]; then
+    [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || exit 1
+  fi
   [ -z "$REC" ] && { echo "用法: apply <recipe> [slot]"; exit 1; }
   tm "enter"
   if [ "$UI_REQUEST" = 1 ] && { [ "$FILMLAB_PW" != 1 ] || [ ! -x "$PWSEND" ]; }; then
@@ -1259,6 +1289,9 @@ reload)
 
 #---------------------------------------------------------------
 pwpush)
+  if [ "$SLOT" = "--yes" ] && [ -f /usr/lib/libnx500_native_features.so ]; then
+    [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || exit 1
+  fi
   # ★ ③ PW 直推（2026-10-09，ATTR_BUS_MCB 通道）：把配方的 7 维送进 ISP PW 引擎
   #   用法: pwpush <recipe> [--yes]      —— 默认 dry-run；--yes 真发
   #   前置: pwsend.arm 已部署；pwcalib.sh 校准完成后 PWID_* 为实测值

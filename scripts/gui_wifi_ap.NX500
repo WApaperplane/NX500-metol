@@ -5,4 +5,4 @@ button|关闭热点|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh stop
 button|5G 局域网|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh sta5g
 button|回 2.4G|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh sta24
 
-button|返回|@/opt/usr/nx-ks/gui_settings.NX500
+button|返回|@/opt/usr/nx-ks/gui_network.NX500

@@ -3,6 +3,6 @@ button|4K Native 30p|/opt/usr/nx-ks/nx-rc/video/nxvideo.sh uhd
 button|2.5K Output|/opt/usr/nx-ks/nx-rc/video/nxvideo.sh 2k
 button|Crop 80% 30p|/opt/usr/nx-ks/nx-rc/video/nxvideo.sh crop80
 
-button|Other Res.|@/opt/usr/nx-ks/gui_res.NX500
+button|Advanced Mapping|@/opt/usr/nx-ks/gui_res.NX500
 
 button|Back|@/opt/usr/nx-ks/gui_video.NX500

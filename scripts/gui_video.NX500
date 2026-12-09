@@ -3,5 +3,7 @@ button|视频码率|@/tmp/gui_br.NX500
 button|V-Log 曲线|@/opt/usr/nx-ks/gui_vlog.NX500
 
 button|批量录制|brec.sh
+checkbox|快门键录像|camcorder_mode.sh
+checkbox|解除时长限制|r-limit.sh
 
 button|返回|@/opt/usr/nx-ks/gui_ini.NX500

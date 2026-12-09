@@ -19,10 +19,14 @@ done
 FW=$(awk 'NR==1{print $1; exit}' /etc/version.info 2>/dev/null)
 CAM=$(awk 'NR==2{print $1; exit}' /etc/version.info 2>/dev/null)
 [ -n "$CAM" ] || CAM=NX500
+BUILD=
+[ ! -r "$D/BUILD_ID" ] || IFS= read -r BUILD < "$D/BUILD_ID"
+[ -n "$BUILD" ] || BUILD=official
 
 if [ -x "$D/nxdialog.sh" ]; then
     exec "$D/nxdialog.sh" \
         "Metol $V" \
+        "构建 $BUILD" \
         "$CAM · FW $FW · DRIMe5" \
         "血缘 NX-KS 2.88 + 上游 modding" \
         "github.com/WApaperplane/metol"

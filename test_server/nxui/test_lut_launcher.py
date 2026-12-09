@@ -41,9 +41,13 @@ setsid) exec "$@" ;;
 esac
 ''')
             # lut.sh 只负责打印名称（按目录真实内容，否则"新增 look 必须出现"
-            # 这条断言永远测不到东西）；同时记录一次调用，用于验证缓存。
+            # 这条断言永远测不到东西）；同时记录调用，用于验证缓存。
+            # V-Log 是另一条列表（--vlog），必须与标准域分开计数 —— 否则
+            # 启动时两条列表各生成一次，LUTLIST 天然就是 2，缓存断言失去意义。
             script(mod / "lut.sh",
-                   'echo LUTLIST >> "$CALLS"\n'
+                   'tag=LUTLIST\n'
+                   '[ "${2:-}" = --vlog ] && tag=VLOGLIST\n'
+                   'echo "$tag" >> "$CALLS"\n'
                    f'ls "{looks.as_posix()}" 2>/dev/null | sed "s/\\.[^.]*$//" '
                    '| awk "!seen[\\$0]++"\n')
             (mod / "nxui/enabled").touch()

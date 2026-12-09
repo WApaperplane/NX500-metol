@@ -104,9 +104,17 @@ int nx_load_menu(const char *path, struct nx_item *out, int max) {
         *command++ = 0;
         if (strlen(label) >= sizeof out[n].label || strlen(command) >= sizeof out[n].command) goto bad;
         /* 「返回 / 取消」不再进网格：它们排在末页，翻到最后才够得着。
-         * 顶栏已经常驻「返回 / 关闭」，菜单文件保持原样，这里只是不渲染。 */
-        if (!strcmp(command, "/opt/usr/nx-ks/gui_exit.sh") ||
-            !strcmp(command, "@/opt/usr/nx-ks/gui_ini.NX500")) continue;
+         * 顶栏已经常驻「返回 / 关闭」，菜单文件保持原样，这里只是不渲染。
+         * 只按命令的语义（结尾）判，不按安装路径判：换 root、SD 卡演示目录
+         * 或将来改前缀时，绝对路径比较会静默失效，界面上就多出两个和顶栏
+         * 一模一样的「返回 / 取消」。 */
+        {
+            const char *c = command;
+            size_t n = strlen(c);
+            if ((n >= 12 && !strcmp(c + n - 12, "/gui_exit.sh")) ||
+                (n >= 14 && c[0] == '@' && !strcmp(c + n - 14, "/gui_ini.NX500")))
+                continue;
+        }
         out[n].checkbox = check;
         strcpy(out[n].label, label); strcpy(out[n++].command, command);
     }

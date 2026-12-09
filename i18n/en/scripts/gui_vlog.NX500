@@ -14,10 +14,10 @@
 # Keep labels within 6 full-width chars (mod_gui 2-column grid).
 #=====================================================================
 
-button|V-Log Switch|vlog.sh toggle
-button|RESTORE|vlog.sh off
+button|Toggle V-Log|vlog.sh toggle
+button|Restore Curve|vlog.sh off
 button|Curve State|vlog.sh status
 
-button|Gate Check|vlog.sh gate
-button|GO BACK|@/opt/usr/nx-ks/gui_evwifi.NX500
+button|Compatibility|vlog.sh gate
+button|GO BACK|@/opt/usr/nx-ks/gui_video.NX500
 button|CANCEL|/opt/usr/nx-ks/gui_exit.sh

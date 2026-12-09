@@ -13,10 +13,12 @@ BB=$D/busybox
 [ $# -gt 0 ] || exit 0
 
 if [ -x "$D/nxui/nxui.arm" ] && $BB pidof nxui.arm >/dev/null 2>&1; then
-    : > /tmp/nxui-dialog || exit 0
+    temp=$("$BB" mktemp /tmp/nxui-dialog.XXXXXX) || exit 1
+    trap 'rm -f "$temp"' EXIT HUP INT TERM
     for ln in "$@"; do
-        printf '%s\n' "$ln" >> /tmp/nxui-dialog || exit 0
+        printf '%s\n' "$ln" >> "$temp" || exit 1
     done
+    mv -f "$temp" /tmp/nxui-dialog || exit 1
     exit 0
 fi
 

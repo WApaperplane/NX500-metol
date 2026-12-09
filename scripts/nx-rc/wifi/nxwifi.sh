@@ -50,18 +50,30 @@ sha_of() {
   "$BB" sha256sum "$1" 2>/dev/null | awk '{print $1}'
 }
 
+# rvf041（0.4.1）的 server/radio 哈希。它们与本脚本自带的旧版不同，
+# 但契约是超集（tools/extensions/check_rvf041_compat.py）。如果目标位置
+# 已经是新版，绝不能再用旧版覆盖回去——否则装完图传，点一次热点就退版。
+NXL_ALT_SERVER=206fea60988b9cafe2c71bf5ae2d48022c24726f2ec97ab02df442da5b514a6b
+NXL_ALT_RADIO=88bd1ac3b2bf982f4b2f2c12ab116376e5cf3657db2b2fd816b1967e50389322
+
+nxl_install_one() {
+  # $1 源 $2 目标 $3 权限 $4 可接受的"外部已装版本"哈希（可空）
+  src=$1; dst=$2; mode=$3; alt=${4:-}
+  if [ -f "$dst" ]; then
+    d=$(sha_of "$dst")
+    [ "$d" = "$(sha_of "$src")" ] && return 0
+    [ -n "$alt" ] && [ "$d" = "$alt" ] && return 0
+  fi
+  cp "$src" "$dst" && chmod "$mode" "$dst" || return 1
+  return 0
+}
+
 ensure_nxl_layout() {
   # radio 的 INSTALLED 是编译期常量，只能在 /opt/usr/nx-lut-lite 下找组件
   mkdir -p "$NXL_DIR/bin" "$NXL_DIR/wireless" 2>/dev/null || return 1
-  if [ ! -f "$NXL_DIR/bin/nxl-wifi-server" ] || [ "$(sha_of "$SRV")" != "$(sha_of "$NXL_DIR/bin/nxl-wifi-server")" ]; then
-    cp "$SRV" "$NXL_DIR/bin/nxl-wifi-server" && chmod 755 "$NXL_DIR/bin/nxl-wifi-server" || return 1
-  fi
-  if [ ! -f "$NXL_DIR/bin/nxl-wifi-radio" ] || [ "$(sha_of "$RADIO")" != "$(sha_of "$NXL_DIR/bin/nxl-wifi-radio")" ]; then
-    cp "$RADIO" "$NXL_DIR/bin/nxl-wifi-radio" && chmod 755 "$NXL_DIR/bin/nxl-wifi-radio" || return 1
-  fi
-  if [ ! -f "$NXL_DIR/wireless/cfg80211-cn-low5g.ko" ] || [ "$(sha_of "$MOD")" != "$(sha_of "$NXL_DIR/wireless/cfg80211-cn-low5g.ko")" ]; then
-    cp "$MOD" "$NXL_DIR/wireless/cfg80211-cn-low5g.ko" && chmod 644 "$NXL_DIR/wireless/cfg80211-cn-low5g.ko" || return 1
-  fi
+  nxl_install_one "$SRV" "$NXL_DIR/bin/nxl-wifi-server" 755 "$NXL_ALT_SERVER" || return 1
+  nxl_install_one "$RADIO" "$NXL_DIR/bin/nxl-wifi-radio" 755 "$NXL_ALT_RADIO" || return 1
+  nxl_install_one "$MOD" "$NXL_DIR/wireless/cfg80211-cn-low5g.ko" 644 "" || return 1
   return 0
 }
 

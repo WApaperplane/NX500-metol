@@ -97,7 +97,7 @@ exit 0''')
         shutil.copy(REPO / "scripts/nxstore.sh", self.bin / "nxstore.sh")
         self.ram = self.base / "ram"; self.ram.mkdir()
         self.sd = self.base / "sd"; self.sd.mkdir()
-        self.env.update(NX_RAM=str(self.ram), NX_SD=str(self.sd),
+        self.env.update(NX_RAM=str(self.ram), NX_SD=str(self.sd), NXWA_DATA_ROOT=str(self.bin / 'data'),
                         NX_BB=str(self.bin / "busybox"))
         (self.lab / "recipes.json").write_bytes((REPO / "scripts/filmlab/recipes.json").read_bytes())
         self.engine = self.bin / "filmlab.sh"
@@ -408,6 +408,52 @@ exit 0''')
         self.assertEqual(self.current.read_text().strip(), "0x140003")
         self.assertGreaterEqual(calls.count("getusr 20"), 3)
         self.assertNotIn("VERIFY-FAIL", r.stdout)
+
+
+class LibraryPathTests(EngineHarness):
+    def test_explicit_internal_library_preserves_sd(self):
+        internal = self.base / 'internal'
+        internal.mkdir()
+        data = json.loads((self.lab / 'recipes.json').read_text())
+        data['recipes']['portra400']['label'] = 'INTERNAL_ONLY'
+        (internal / 'recipes.json').write_text(json.dumps(data, indent=4))
+        before = (self.lab / 'recipes.json').read_bytes()
+        result, _ = self.run_engine('list', env={'FILMLAB_LAB': str(internal)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(str(internal / 'recipes.json'), result.stdout)
+        self.assertIn('INTERNAL_ONLY', result.stdout)
+        self.assertEqual((self.lab / 'recipes.json').read_bytes(), before)
+
+    def test_invalid_library_path_rejected(self):
+        result, _ = self.run_engine('list', env={'FILMLAB_LAB': 'relative/path'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('must be absolute', result.stderr)
+
+    def test_auto_no_card_initializes_internal_library(self):
+        for name in ('filmlab-select.sh', 'filmlab-internal-init.sh'):
+            shutil.copy(REPO / 'scripts' / name, self.bin / name)
+        seed = self.bin / 'filmlab'
+        seed.mkdir()
+        shutil.copy(REPO / 'scripts/filmlab/recipes.json', seed / 'recipes.json')
+        mounts = self.base / 'mounts'
+        mounts.write_text('/dev/root / ext4 rw 0 0\n')
+        before = (self.lab / 'recipes.json').read_bytes()
+        result, _ = self.run_engine('list', env={'FILMLAB_STORAGE': 'auto',
+                                                  'FILMLAB_MOUNTS': str(mounts)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(str(self.bin / 'data/filmlab/recipes.json'), result.stdout)
+        self.assertEqual((self.lab / 'recipes.json').read_bytes(), before)
+
+    def test_persistent_internal_configuration_selects_internal_library(self):
+        for name in ('storage-config.sh', 'filmlab-internal-init.sh'):
+            shutil.copy(REPO / 'scripts' / name, self.bin / name)
+        (self.bin / 'filmlab').mkdir()
+        shutil.copy(REPO / 'scripts/filmlab/recipes.json', self.bin / 'filmlab/recipes.json')
+        (self.bin / 'data').mkdir()
+        (self.bin / 'data/storage.conf').write_text('LUT_STORAGE=internal\nFILMLAB_STORAGE=internal\n')
+        result, _ = self.run_engine('list')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(str(self.bin / 'data/filmlab/recipes.json'), result.stdout)
 
 
 if __name__ == "__main__":

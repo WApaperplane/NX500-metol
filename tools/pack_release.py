@@ -34,9 +34,15 @@ ROOT_FILES = [
     'install.sh', 'info.tg', 'nx_cs.adj',
     'README.md', 'README_EN.md', 'VERSION', 'LICENSE', 'ATTRIBUTION.md', 'SYNC.md',
 ]
-ROOT_DIRS = ['scripts', 'looks', 'uninstall_pkg', 'metol-extensions']
+ROOT_DIRS = ['scripts', 'looks', 'uninstall_pkg', 'metol-extensions', 'recovery']
 
 EXCLUDE_DIRS = {'__pycache__', '.git', '.github', '.workbuddy', 'node_modules', '.idea'}
+# 相机包不该带 PC 侧产物：portrait6/out 是主机 DLL 与部署副本的来源，
+# fixtures 是本地照片生成的测试帧（换机器本来就要重建）。
+EXCLUDE_PATH_PREFIXES = (
+    'metol-extensions/portrait6/out/',
+    'metol-extensions/portrait6/fixtures/',
+)
 EXCLUDE_FILE_RE = re.compile(
     r'(\.pyc$|\.pyo$|\.swp$|\.orig$|\.rej$|~$|^\.DS_Store$|^Thumbs\.db$|^\.gitignore$|\.log$)'
 )
@@ -98,7 +104,7 @@ def git(*args):
         return ''
 
 
-def collect():
+def collect(variant='factory'):
     out = []
     for f in ROOT_FILES:
         if os.path.isfile(f):
@@ -110,6 +116,13 @@ def collect():
             dirs[:] = [x for x in dirs if x not in EXCLUDE_DIRS]
             for fn in sorted(files):
                 p = os.path.join(base, fn).replace('\\', '/')
+                if p.startswith(EXCLUDE_PATH_PREFIXES):
+                    continue
+                # 固件变体：两个 gamma 闭包互斥，只带当前变体的那一棵
+                if variant == 'factory' and p.startswith('metol-extensions/log117-reframe/'):
+                    continue
+                if variant == 'reframe' and p.startswith('metol-extensions/log117/'):
+                    continue
                 if EXCLUDE_FILE_RE.search(fn):
                     continue
                 out.append(p)
@@ -171,8 +184,14 @@ def main():
     lang = 'zh'
     if '--lang' in sys.argv:
         lang = sys.argv[sys.argv.index('--lang') + 1]
+    variant = 'factory'
+    if '--variant' in sys.argv:
+        variant = sys.argv[sys.argv.index('--variant') + 1]
+    if variant not in ('factory', 'reframe'):
+        print('!! --variant 只能是 factory 或 reframe')
+        return 2
     ver = version()
-    files = collect()
+    files = collect(variant)
     extras = [(s, d) for s, d in EXTRA_ASSETS if os.path.isfile(s)]
 
     if '--list' in sys.argv:
@@ -180,7 +199,7 @@ def main():
             print('%9d  %s' % (os.path.getsize(f), f))
         for s, d in extras:
             print('%9d  %s  <- %s' % (os.path.getsize(s), d, s))
-        print('共 %d 个文件（lang=%s）' % (len(files) + len(extras), lang))
+        print('共 %d 个文件（lang=%s, variant=%s）' % (len(files) + len(extras), lang, variant))
         return
 
     entries = build_entries(files, extras, lang)
@@ -190,8 +209,41 @@ def main():
             print('!! 英文包中止：' + bad)
             return 2
     suffix = '' if lang == 'zh' else '-' + lang.upper()
+    vsuffix = '' if variant == 'factory' else '-reframe'
     os.makedirs('dist', exist_ok=True)
-    zpath = os.path.join('dist', 'Metol-%s%s.zip' % (ver, suffix))
+    zpath = os.path.join('dist', 'Metol-%s%s%s.zip' % (ver, vsuffix, suffix))
+
+    if variant == 'factory':
+        marker = (
+            'Metol 包目标固件 / package target firmware\n'
+            '==========================================\n'
+            'variant : factory（原厂适用）\n'
+            'target  : Samsung NX500 原厂 1.12（di-camera-app / p7 未改装）\n'
+            '\n'
+            '判定 / detection\n'
+            '  gamma-log117-install.sh 读 /usr/lib/libnx500_native_features.so 判断：\n'
+            '  存在 = Reframe ⇒ 本包会被拒（VARIANT_MISMATCH），请改用 -reframe 包。\n'
+            '  absent = stock 1.12 ⇒ 安装 log117 闭包（原厂 app 指纹 0x24e04871）。\n'
+            '\n'
+            '两个变体只差 3 个二进制 + 3 个脚本的 SHA 链，其余逐字节相同。\n'
+            'The two variants differ only in the gamma closure; everything else is identical.\n')
+    else:
+        marker = (
+            'Metol 包目标固件 / package target firmware\n'
+            '==========================================\n'
+            'variant : reframe（Reframe 适用）\n'
+            'target  : 已刷 Reframe V1.53 及以后的 NX500\n'
+            '          （/usr/lib/libnx500_native_features.so 存在，di-camera-app 已重编）\n'
+            '\n'
+            '为什么需要单独的包 / why a separate package\n'
+            '  Reframe 的 di-camera-app 打了 81 处 .text 补丁（2499 字节），gamma 引擎\n'
+            '  第一跳硬校验原厂 app 指纹 fingerprint(app, 4773516, 0x24e04871) 会失败，\n'
+            '  V-Log 报 CAMERA_IDENTITY_UNAVAILABLE。本包把该常量换成 Reframe app 的\n'
+            '  0xeae0725a，并放行 gamma-life 的入口身份阻断；其余行为不变。\n'
+            '\n'
+            '两个变体只差 3 个二进制 + 3 个脚本的 SHA 链，其余逐字节相同。\n'
+            'The two variants differ only in the gamma closure; everything else is identical.\n')
+    entries['PACKAGE-VARIANT.txt'] = marker.encode('utf-8')
 
     commit = git('rev-parse', '--short', 'HEAD')
     branch = git('rev-parse', '--abbrev-ref', 'HEAD')
@@ -200,6 +252,7 @@ def main():
         '======================',
         'version      : %s' % ver,
         'language     : %s' % lang,
+        'variant      : %s (%s)' % (variant, 'stock 1.12' if variant == 'factory' else 'Reframe V1.53+'),
         'git commit   : %s (%s)' % (commit, branch),
         'built at     : %s' % datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'install      : 解压到 SD 卡根目录 -> 插卡自动安装/增量同步',
@@ -222,8 +275,8 @@ def main():
         z.writestr('Metol-MANIFEST.txt', '\n'.join(manifest) + '\n')
 
     size = os.path.getsize(zpath)
-    print('已生成: %s  (%.1f MB, %d 文件 + manifest, lang=%s)' %
-          (zpath, size / 1048576.0, len(entries), lang))
+    print('已生成: %s  (%.1f MB, %d 文件 + manifest, lang=%s, variant=%s)' %
+          (zpath, size / 1048576.0, len(entries), lang, variant))
     print('md5   : %s' % md5(zpath))
     with open(zpath + '.md5', 'w', encoding='utf-8') as fh:
         fh.write('%s  %s\n' % (md5(zpath), os.path.basename(zpath)))

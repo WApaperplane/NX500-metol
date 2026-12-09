@@ -5,4 +5,4 @@ button|Hotspot Off|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh stop
 button|5G LAN|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh sta5g
 button|Back to 2.4G|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh sta24
 
-button|Back|@/opt/usr/nx-ks/gui_settings.NX500
+button|Back|@/opt/usr/nx-ks/gui_network.NX500

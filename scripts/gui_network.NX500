@@ -1,0 +1,7 @@
+button|图传 RVF|rvf:toggle
+button|相机热点|@/opt/usr/nx-ks/gui_wifi_ap.NX500
+button|相册地址|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh album
+checkbox|网页遥控|nx-rc.sh
+button|SSH 连接|ssh_hint.sh --ui
+button|返回|@/opt/usr/nx-ks/gui_ini.NX500
+button|取消|/opt/usr/nx-ks/gui_exit.sh

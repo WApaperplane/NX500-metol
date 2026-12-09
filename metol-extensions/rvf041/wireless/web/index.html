@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NX500 無線圖傳</title>
+<link rel="icon" href="data:,">
+<style>
+:root{font-family:system-ui,sans-serif;color:#233036;background:#e8e9e8}body{margin:0}header{background:#14a5ba;color:white;padding:16px 5%;display:flex;justify-content:space-between;align-items:center}h1{font-size:22px;margin:0}small{font-size:12px}nav{display:flex;gap:8px;padding:16px 5% 8px}button,a{touch-action:manipulation}button{border:1px solid #a6b0b3;border-radius:4px;background:#f9faf9;padding:12px 18px;font:inherit;color:inherit;cursor:pointer}button.active,button.primary{background:#14a5ba;border-color:#14a5ba;color:white}main{max-width:1100px;margin:auto;padding:12px 5% 30px}#status{padding:10px 0;color:#476069;min-height:24px}canvas{display:block;background:#111;max-width:100%;height:auto;margin:auto}#live{background:#fff;padding:16px;border-radius:6px}.tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.hint{color:#5b686c;font-size:14px;line-height:1.6}#gallery[hidden],#live[hidden],#info[hidden]{display:none}#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:12px}.card{display:flex;flex-direction:column;background:white;border:1px solid #ccd1d2;border-radius:6px;padding:10px;gap:8px;min-width:0}.card img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#e9eceb}.card span{font-size:13px;overflow-wrap:anywhere}.card a{font-size:14px;color:#087e91}.folder{padding:24px 12px;text-align:left}select{font:inherit;padding:10px;max-width:90%}footer{font-size:12px;padding:12px 5%;color:#637278}a{color:#087e91}#empty{padding:25px 0}
+table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:12px;border-bottom:1px solid #d3d9da;overflow-wrap:anywhere}th{width:36%;font-weight:500}#info{background:#fff;padding:16px;border-radius:6px}[hidden]{display:none!important}
+body.rvf-page {
+  background: #171c20;
+  color: #eaeef0;
+}
+body.rvf-page header {
+  background: #20282d;
+  border-bottom: 1px solid #34434a;
+}
+body.rvf-page #status, body.rvf-page footer { color: #a6bac1; }
+body.rvf-page main { max-width: 1050px; padding: 6px 12px 16px; }
+body.rvf-page #live {
+  color: #eaeef0;
+  background: #20282d;
+  border: 1px solid #3e5058;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 10px;
+}
+#live button {
+  color: inherit;
+  background: #26343b;
+  border: 1px solid #4c6470;
+  min-height: 44px;
+  padding: 8px 13px;
+  font-size: 14px;
+  touch-action: manipulation;
+}
+#live button:focus-visible { outline: 2px solid #58dbdd; outline-offset: 2px; }
+#live button:disabled { opacity: .42; cursor: default; }
+#live #shutter {
+  border-color: #9de6ea;
+  color: #092026;
+  background: #93e1e6;
+  font-weight: 700;
+  min-width: 64px;
+}
+.rvf-top, .rvf-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.rvf-top { font-size: 13px; color: #c1ccd0; }
+.rvf-info { display: flex; align-items: center; gap: 9px; }
+#shootMode { font-weight: 700; color: #9ae2e7; }
+.rvf-actions { display: flex; gap: 6px; }
+#captureStatus { font-size: 13px; line-height: 1.4; color: #c1ccd0; margin: 0; }
+#viewPlayer { position: relative; background: #050607; }
+#viewPlayer canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 68vh;
+  max-height: 68svh;
+  max-width: none;
+  object-fit: contain;
+  background: #050607;
+  cursor: crosshair;
+  touch-action: manipulation;
+}
+#focusBox {
+  position: absolute;
+  width: clamp(24px, 7vmin, 48px);
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  border: 2px solid #f3c66d;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #121c20;
+  pointer-events: none;
+}
+#focusBox[data-state="done"] { border-color: #77e2c9; }
+#focusBox[data-state="failed"] { border-color: #ef8d7a; }
+#exposureControls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px 0;
+}
+.rvf-setting {
+  display: grid;
+  grid-template-columns: 44px minmax(3ch, 1fr) 44px;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid #4c6470;
+  background: #171f24;
+  border-radius: 7px;
+}
+#live .rvf-setting button { border: 0; border-radius: 0; padding: 0; font-size: 20px; }
+.rvf-setting div { display: grid; justify-items: center; gap: 1px; padding: 0 3px; }
+.rvf-setting span { font-size: 11px; color: #a6bac1; }
+.rvf-setting output { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+body.view-fixed { overflow: hidden; }
+body.rvf-page #live.view-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: #050607;
+}
+#live.view-expanded #viewPlayer { position: absolute; inset: 0; }
+#live.view-expanded #viewPlayer canvas { width: 100%; height: 100%; max-height: none; }
+#live.view-expanded .rvf-top, #live.view-expanded .rvf-bottom {
+  position: absolute;
+  left: max(8px, env(safe-area-inset-left));
+  right: max(8px, env(safe-area-inset-right));
+  z-index: 2;
+  padding: 0;
+  pointer-events: none;
+}
+#live.view-expanded .rvf-top { top: max(8px, env(safe-area-inset-top)); }
+#live.view-expanded .rvf-top > span,
+#live.view-expanded #captureStatus:not(:empty) {
+  background: #111b20db;
+  color: #eaeef0;
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+#live.view-expanded .rvf-bottom {
+  bottom: max(7px, env(safe-area-inset-bottom));
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
+#live.view-expanded #captureStatus {
+  position: absolute;
+  right: 0;
+  bottom: 50px;
+  max-width: min(240px, 74vw);
+}
+#live.view-expanded button { pointer-events: auto; }
+#live.view-expanded #pause { display: none; }
+#live.view-expanded #exposureControls {
+  display: block;
+  position: absolute;
+  z-index: 3;
+  left: max(8px, env(safe-area-inset-left));
+  bottom: max(7px, env(safe-area-inset-bottom));
+  padding: 0;
+  width: 144px;
+}
+#live.view-expanded .rvf-setting:not([data-setting="ev"]) { display: none; }
+@media (orientation: portrait) {
+  body.rvf-page #live.view-expanded {
+    inset: auto;
+    top: 50%;
+    left: 50%;
+    width: 100vh;
+    width: 100dvh;
+    height: 100vw;
+    transform: translate(-50%, -50%) rotate(90deg);
+  }
+  #live.view-expanded .rvf-top, #live.view-expanded .rvf-bottom {
+    left: max(8px, env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-bottom));
+  }
+  #live.view-expanded .rvf-top { top: max(8px, env(safe-area-inset-right)); }
+  #live.view-expanded .rvf-bottom, #live.view-expanded #exposureControls {
+    bottom: max(7px, env(safe-area-inset-left));
+  }
+  #live.view-expanded #exposureControls { left: max(8px, env(safe-area-inset-top)); }
+}
+@media (max-width: 720px) {
+  #exposureControls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rvf-bottom { flex-wrap: wrap; }
+  .rvf-actions { margin-left: auto; }
+}
+@media (max-width: 360px) {
+  body.rvf-page main { padding-right: 0; padding-left: 0; }
+  #exposureControls { padding: 8px 6px 0; gap: 5px; }
+  .rvf-setting { grid-template-columns: 42px minmax(3ch, 1fr) 42px; }
+}
+</style>
+<header><h1 id="title">NX500 無線圖傳</h1><small id="version">NX500</small></header>
+<nav id="pageTabs" hidden><button id="galleryTab">無線相簿</button><button id="infoTab">相機資訊</button></nav>
+<main><div id="status" role="status">正在連線…</div>
+<section id="live" hidden>
+  <div class="rvf-top">
+    <span class="rvf-info"><span id="shootMode">檔位讀取中</span><span id="metrics">等候取景</span><span id="sleepStatus" hidden>休眠阻擋未確認</span></span>
+    <button id="viewFullscreen" type="button" aria-pressed="false">全螢幕</button>
+  </div>
+  <div id="viewPlayer">
+    <canvas id="view" width="720" height="480" aria-label="即時取景，點按畫面對焦"></canvas>
+    <span id="focusBox" hidden aria-hidden="true"></span>
+  </div>
+  <div id="exposureControls" aria-label="曝光設定">
+    <div class="rvf-setting" data-setting="aperture">
+      <button type="button" data-offset="-1" aria-label="光圈上一檔" disabled>−</button>
+      <div><span>光圈</span><output>—</output></div>
+      <button type="button" data-offset="1" aria-label="光圈下一檔" disabled>+</button>
+    </div>
+    <div class="rvf-setting" data-setting="time">
+      <button type="button" data-offset="-1" aria-label="快門速度上一檔" disabled>−</button>
+      <div><span>快門速度</span><output>—</output></div>
+      <button type="button" data-offset="1" aria-label="快門速度下一檔" disabled>+</button>
+    </div>
+    <div class="rvf-setting" data-setting="ev">
+      <button type="button" data-offset="-1" aria-label="降低曝光補償" disabled>−</button>
+      <div><span>EV</span><output>—</output></div>
+      <button type="button" data-offset="1" aria-label="提高曝光補償" disabled>+</button>
+    </div>
+    <div class="rvf-setting" data-setting="iso">
+      <button type="button" data-offset="-1" aria-label="ISO 上一檔" disabled>−</button>
+      <div><span>ISO</span><output>—</output></div>
+      <button type="button" data-offset="1" aria-label="ISO 下一檔" disabled>+</button>
+    </div>
+  </div>
+  <div class="rvf-bottom">
+    <p id="captureStatus" role="status" aria-live="polite">點按畫面選擇對焦位置</p>
+    <div class="rvf-actions">
+      <button id="pause" type="button">停止圖傳</button>
+      <button id="focus" type="button" disabled>對焦</button>
+      <button id="shutter" type="button" disabled>拍攝</button>
+    </div>
+  </div>
+</section>
+<section id="gallery" hidden><div class="tools"><button id="folders">資料夾</button><button id="refresh">重新整理</button><span id="folderName"></span></div><div id="cards"></div><p id="empty" hidden>這個資料夾沒有可顯示的檔案。</p><button id="more" hidden>載入更多</button><p class="hint">點預覽可開啟 JPEG 原圖；下載連結保留原檔。SRW 與 MP4 以檔名顯示，照片不經重新壓縮。</p></section>
+<section id="info" hidden><div class="tools"><button id="infoRefresh">重新整理資訊</button></div><table><tbody id="infoRows"></tbody></table><p id="infoNote" class="hint"></p></section>
+</main><footer>按相機的 Wi-Fi 鍵可停止服務並關閉熱點。</footer>
+<script src="app.js"></script><script src="extra.js"></script></html>

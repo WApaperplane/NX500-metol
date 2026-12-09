@@ -49,6 +49,13 @@ POPUP=/mnt/mmc/scripts/popup_timeout
 #   而 SD 卡 FAT 挂载常丢可执行位 -> 这里单独补, 否则后面所有弹窗静默失败
 chmod +x "$POPUP" 2>/dev/null
 
+[ -r /mnt/mmc/scripts/payload-sync.sh ] || { echo 'ERR missing payload-sync.sh'; exit 1; }
+sync_payload() {
+    /bin/sh /mnt/mmc/scripts/payload-sync.sh "$1" "$2" || {
+        echo 'ERR payload sync failed; installation incomplete'
+        exit 1
+    }
+}
 if [ ! -x /usr/sbin/bluetoothd.orig ]; then
     # ================= 全量安装(仅首次装机) =================
     "$POPUP" " [  正在安装...  ] " 4 &
@@ -64,7 +71,13 @@ EOF
     mount -o remount,ro /
     sleep 5
     mkdir -p /opt/usr/nx-ks
-    cp -ar /mnt/mmc/scripts/* /opt/usr/nx-ks/
+    sync_payload /mnt/mmc/scripts /opt/usr/nx-ks
+    # 扩展载荷在包根的 metol-extensions/，不在 scripts/ 下。不投递的话
+    # eyeaf-install.sh / nxwifi-rvf-install.sh 的默认载荷路径会落空。
+    if [ -d /mnt/mmc/metol-extensions ]; then
+        mkdir -p /opt/usr/nx-ks/metol-extensions
+        sync_payload /mnt/mmc/metol-extensions /opt/usr/nx-ks/metol-extensions
+    fi
     sync;sync;sync
     "$POPUP" " [ 安装完成 ] " 3
 else
@@ -80,7 +93,11 @@ else
     killall -q nx-input-injector 2>/dev/null
     killall -q xev-nx 2>/dev/null
     # SD 母本全量覆盖相机内部运行副本(只覆盖不删除, 幂等可重复执行)
-    cp -ar /mnt/mmc/scripts/* /opt/usr/nx-ks/
+    sync_payload /mnt/mmc/scripts /opt/usr/nx-ks
+    if [ -d /mnt/mmc/metol-extensions ]; then
+        mkdir -p /opt/usr/nx-ks/metol-extensions
+        sync_payload /mnt/mmc/metol-extensions /opt/usr/nx-ks/metol-extensions
+    fi
     sync;sync;sync
     "$POPUP" " [  同步完成  ] " 3
     sleep 1

@@ -1,0 +1,7 @@
+button|RVF Stream|rvf:toggle
+button|Camera Hotspot|@/opt/usr/nx-ks/gui_wifi_ap.NX500
+button|Album Address|/opt/usr/nx-ks/nx-rc/wifi/nxwifi.sh album
+checkbox|Web Remote|nx-rc.sh
+button|SSH Connection|ssh_hint.sh --ui
+button|GO BACK|@/opt/usr/nx-ks/gui_ini.NX500
+button|CANCEL|/opt/usr/nx-ks/gui_exit.sh

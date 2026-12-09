@@ -9,10 +9,40 @@
 #   nice -n 15     -> nxui sets an absolute priority 19 itself
 #   lut.sh list pipeline -> one lut.sh run plus builtins
 D=/opt/usr/nx-ks
+DATA=${NXWA_DATA_ROOT:-/opt/usr/nxwa-data}
 BB=$D/busybox
+if [ -r "$D/storage-config.sh" ]; then
+    . "$D/storage-config.sh" || exit 1
+elif [ -e "$DATA/storage.conf" ] || [ -L "$DATA/storage.conf" ]; then
+    echo 'nxui.sh: storage config reader missing' >&2; exit 1
+fi
 BIN=$D/nxui/nxui.arm
-LAB=/mnt/mmc/filmlab
-LOOKS=/mnt/mmc/looks
+if [ -n "${FILMLAB_LAB:-}" ]; then
+    LAB=$FILMLAB_LAB
+elif [ "${FILMLAB_STORAGE:-}" = auto ]; then
+    LAB=$(NXWA_FILMLAB_ROOT="$D" sh "$D/filmlab-select.sh") || exit 1
+elif [ "${FILMLAB_STORAGE:-}" = internal ]; then
+    NXWA_FILMLAB_ROOT="$D" sh "$D/filmlab-internal-init.sh" >/dev/null || exit 1
+    LAB=$DATA/filmlab
+elif [ -n "${FILMLAB_STORAGE:-}" ] && [ "$FILMLAB_STORAGE" != sd ]; then
+    echo 'nxui.sh: invalid FILMLAB_STORAGE' >&2; exit 1
+else
+    LAB=/mnt/mmc/filmlab
+fi
+case "$LAB" in
+  /*) case "$LAB" in *[!a-zA-Z0-9_./-]*) echo 'nxui.sh: invalid FILMLAB_LAB' >&2; exit 1 ;; esac ;;
+  *) echo 'nxui.sh: FILMLAB_LAB must be absolute' >&2; exit 1 ;;
+esac
+# Pin selection for child engine calls, including if the card is removed later.
+FILMLAB_LAB=$LAB
+export FILMLAB_LAB
+case "${LUT_STORAGE:-sd}" in
+  sd) LOOKS=/mnt/mmc/looks; LUT_ORDER=/mnt/mmc/lut/state/order ;;
+  internal)
+    [ "${LUT_BACKUP:-internal}" = internal ] || { echo 'nxui.sh: internal LUT library requires internal backup' >&2; exit 1; }
+    LOOKS=$DATA/lut/looks; LUT_ORDER=$DATA/lut/state/order ;;
+  *) echo 'nxui.sh: invalid LUT_STORAGE' >&2; exit 1 ;;
+esac
 read NXUI_LAUNCH_UPTIME nxui_unused < /proc/uptime
 export NXUI_LAUNCH_UPTIME
 
@@ -167,7 +197,12 @@ export NXUI_STATE_DIR=$NXS
 #   的话切过去就是空列表。生成失败不致命 —— 缺 lut.sh 时只是那一层空着，
 #   不能让整个面板（包括 FilmLab）起不来。
 LU=/tmp/nxui-look
-if [ ! -s "$LU.rec" ] || [ "$LOOKS" -nt "$LU.stamp" ] || [ /mnt/mmc/lut/state/order -nt "$LU.stamp" ]; then
+LU_SOURCE=
+[ ! -f "$LU.source" ] || IFS= read -r LU_SOURCE < "$LU.source"
+if [ "$LU_SOURCE" != "$LOOKS" ]; then
+    rm -f "$LU.rec" "$LU.stamp" /tmp/nxui-look-vlog.rec /tmp/nxui-look-vlog.stamp
+fi
+if [ ! -s "$LU.rec" ] || [ "$LOOKS" -nt "$LU.stamp" ] || [ "$LUT_ORDER" -nt "$LU.stamp" ]; then
     if sh "$D/lut.sh" list > "$LU.names" 2>/dev/null; then
         # 9 字段配方格式：key|label|7 个占位值（LUT 不使用 PW 分量）。
         # Done with shell builtins: the old awk cost another process.
@@ -177,6 +212,7 @@ if [ ! -s "$LU.rec" ] || [ "$LOOKS" -nt "$LU.stamp" ] || [ /mnt/mmc/lut/state/or
             printf '%s|%s|0|0|0|0|0|0|0\n' "$name" "$name" >> "$LU.rec"
         done < "$LU.names"
         : > "$LU.stamp"
+        printf '%s\n' "$LOOKS" > "$LU.source"
     else
         echo 'nxui.sh: lut.sh list 失败，LUT 层将为空' >&2
     fi

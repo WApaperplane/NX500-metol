@@ -1,0 +1,51 @@
+{
+  "camera_install_requested": false,
+  "files": [
+    {
+      "mode": "0644",
+      "path": "nxl-eye-af.so",
+      "sha256": "105e71cb2247705be2f833890c335f83a85856499bb48dcf29f655b37188e1c4"
+    },
+    {
+      "mode": "0755",
+      "path": "launch.sh",
+      "sha256": "094b6a5c9ee7f2204cb4c2bc67563b1f474be99b45ea90eb975c0f55fda425c7"
+    },
+    {
+      "mode": "0644",
+      "path": "LICENSE",
+      "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    },
+    {
+      "mode": "0644",
+      "path": "YUNET-LICENSE.txt",
+      "sha256": "a29cf9ac4111ab45c060e52a6817f1361ba463067d4ba4d036b0c2d151cc7700"
+    },
+    {
+      "mode": "0644",
+      "path": "YUNET.md",
+      "sha256": "5d2dcaaa7173da49cf9f30143707bae66b1d0775c40ee9a09f0e23411349a227"
+    },
+    {
+      "mode": "0755",
+      "path": "verify-payload.sh",
+      "sha256": "9cb21613adad17d57d7337f88519242d6b30ee8fc884b641ac45bfc3ce1441b7"
+    }
+  ],
+  "firmware": "1.12",
+  "launcher": "f1",
+  "model": "NX500",
+  "profile": "portrait6",
+  "schema": 1,
+  "schema_version": 1,
+  "sha256": {
+    "LICENSE": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "YUNET-LICENSE.txt": "a29cf9ac4111ab45c060e52a6817f1361ba463067d4ba4d036b0c2d151cc7700",
+    "YUNET.md": "5d2dcaaa7173da49cf9f30143707bae66b1d0775c40ee9a09f0e23411349a227",
+    "launch.sh": "094b6a5c9ee7f2204cb4c2bc67563b1f474be99b45ea90eb975c0f55fda425c7",
+    "nxl-eye-af.so": "105e71cb2247705be2f833890c335f83a85856499bb48dcf29f655b37188e1c4"
+  },
+  "target_root": "/opt/usr/nx-ks/eyeaf",
+  "upstream": "WApaperplane/NX500-metol@4a64b061d41da0701f303646cea096daf61c0b93",
+  "verifier_sha256": "9cb21613adad17d57d7337f88519242d6b30ee8fc884b641ac45bfc3ce1441b7"
+}

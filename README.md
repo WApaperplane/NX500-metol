@@ -9,8 +9,19 @@ Samsung NX500 / NX1（Tizen / DRIMe5）增强固件 mod，基于社区上游
 
 > English version: [README_EN.md](README_EN.md)
 
-**最新 1.15.9**— 双语发行：每次发版两个包，
-`Metol-<ver>.zip`（中文）与 `Metol-<ver>-EN.zip`（英文菜单 / 英文 NXUI 面板 / 英文 README），
+**最新 1.15.11** — 双语 × 双固件变体，每次发版四个包：
+
+| 包 | 适用固件 | 说明 |
+|---|---|---|
+| `Metol-1.15.11.zip` | **原厂 1.12**（app / p7 未改装） | 中文包 |
+| `Metol-1.15.11-EN.zip` | 原厂 1.12 | 英文菜单 / 英文 NXUI 面板 / 英文 README |
+| `Metol-1.15.11-reframe.zip` | **已刷 Reframe V1.53+** | 中文包，gamma 闭包按 Reframe 的 app 指纹重建 |
+| `Metol-1.15.11-reframe-EN.zip` | 已刷 Reframe V1.53+ | 英文版 |
+
+**怎么判**：机身有 `/usr/lib/libnx500_native_features.so` 就是 Reframe，用 `-reframe` 包；
+否则用原厂包。`gamma-log117-install.sh` 会自动判定并把不匹配的包拒掉（`VARIANT_MISMATCH`）。
+选错不会砖：install.sh 对闭包安装失败一律 `|| true`，日志在 `/tmp/nx-ks-gamma.log`。
+
 Release 说明中英并列。
 
 ---
@@ -402,7 +413,7 @@ V-Log 是**相机级 gamma**，不是滤镜：开了之后取景和成片一起�
 | 作用 | 改 gamma 侧曲线，取景与成片同时变；**不动 3D LUT** |
 | 放行检查 | 要求 A18 回原厂（`lut.sh off`）、PW 中性、未插 USB —— 三条不满足直接拒绝，明细落 `/tmp/nx-p0/vlog-gate.log` |
 | 与 LUT 的关系 | **V-Log 是地基**：开了 log，LUT 与 FilmLab 的判断基准全变。两者互斥 —— 先 `lut.sh off` 再开 V-Log |
-| 引擎 | **1.15.10 起随包携带**：`metol-extensions/log117/`（Log117 闭包，32 文件，`payload.sha256` pin `a30ad550`）；装机时 `install.sh` 自动装到机身 `/opt/usr/nx-ks/gamma/`（只装不激活，旧树先整体备份）。也可手动 `sh /opt/usr/nx-ks/gamma-log117-install.sh check\|install` |
+| 引擎 | **1.15.10 起随包携带**：`metol-extensions/log117/`（Log117 闭包，`payload.sha256` pin `a30ad550`）；**1.15.11 起另带 `log117-reframe/`**（pin `7dd371e9`，只差 gamma 的三个二进制与三条 SHA 链）。装机时 `install.sh` 按固件自动选闭包装到机身 `/opt/usr/nx-ks/gamma/`（只装不激活，旧树先整体备份）。也可手动 `sh /opt/usr/nx-ks/gamma-log117-install.sh check\|install`，`GAMMA_VARIANT=reframe\|factory` 可强制 |
 | 回退 | `vlog.sh off` 回原厂 gamma；重启也回原厂（改的是运行态） |
 
 ```sh

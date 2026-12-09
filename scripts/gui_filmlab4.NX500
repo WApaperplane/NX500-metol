@@ -18,7 +18,5 @@ button| WB 手动 5600K 标准|/opt/usr/nx-ks/filmlab.sh wb 5600 7 7 manual
 button| WB 手动 8000K 冷|/opt/usr/nx-ks/filmlab.sh wb 8000 7 7 manual
 button| WB 自定义 tint绿|/opt/usr/nx-ks/filmlab.sh wb 5600 18 7 custom
 
-button| 返回自动 WB|/opt/usr/nx-ks/filmlab.sh wb 0 7 7 auto
-
 button|返回|@/opt/usr/nx-ks/gui_filmlab3.NX500
 button|取消|/opt/usr/nx-ks/gui_exit.sh

@@ -43,6 +43,7 @@
 #define STILL_AT    0x2C5Cu
 #define STILL_N     6u
 #define STILL_BAK   "/mnt/mmc/nxwa_regtab_20261018/still6_orig.bin"
+#define STILL_INTERNAL "/opt/usr/nxwa-data/lut/backup/still6_orig.bin"
 /* Still (JPEG) has TWO mutually exclusive registry branches in 0x80382B30:
  *   +0x21 (the "screen colour / OLED" bit) == 1 -> BV12  (this table, 12 entries)
  *   otherwise                                   -> Still6 (6 entries, above)
@@ -51,6 +52,7 @@
 #define BV_AT       0x2B00u
 #define BV_N        12u
 #define BV_BAK      "/mnt/mmc/nxwa_regtab_20261018/bv12_orig.bin"
+#define BV_INTERNAL "/opt/usr/nxwa-data/lut/backup/bv12_orig.bin"
 #define REG_ADDR    0x2082B000u
 #define REG_SIZE    0x1000u
 #define VAL_A17     0x81115200u
@@ -61,6 +63,7 @@
 #define VAL_A14     0x81106B00u
 
 static unsigned char snap[TAB_SIZE];
+static int internal_backup;
 
 static int sc3(int n, int a, int b, int c)
 {
@@ -416,10 +419,16 @@ out:
 }
 
 static int do_still(const char *action, unsigned int slot)
-{ return do_table(action, STILL_AT, STILL_N, STILL_BAK, "STILL6", slot); }
+{
+    if (internal_backup) return do_table(action, STILL_AT, STILL_N, STILL_INTERNAL, "STILL6", slot);
+    return do_table(action, STILL_AT, STILL_N, STILL_BAK, "STILL6", slot);
+}
 
 static int do_bv(const char *action, unsigned int slot)
-{ return do_table(action, BV_AT, BV_N, BV_BAK, "BV12", slot); }
+{
+    if (internal_backup) return do_table(action, BV_AT, BV_N, BV_INTERNAL, "BV12", slot);
+    return do_table(action, BV_AT, BV_N, BV_BAK, "BV12", slot);
+}
 
 /* "still-set" / "bv-restore" ... -> action after the dash, plus which table. */
 static int prefix(const char *s, const char *p)
@@ -509,6 +518,21 @@ int nx_main(unsigned *initial_stack)
         say("       view-set|view-restore|view-status [hexslot]  (all four View4)\n");
         say("       still-* = Still6 (6 entries), bv-* = BV12 (12 entries)\n");
         return 1;
+    }
+    /* Offline path reporting never maps /dev/mem. */
+    if (equal(argv[1], "backup-paths")) {
+        if (argc == 3 && equal(argv[2], "--internal")) internal_backup = 1;
+        else if (argc != 2) { say("REFUSE: invalid backup option\n"); return 1; }
+        say(internal_backup ? STILL_INTERNAL : STILL_BAK); say("\n");
+        say(internal_backup ? BV_INTERNAL : BV_BAK); say("\n");
+        return 0;
+    }
+    if (argc > 3) {
+        if (argc != 4 || !equal(argv[3], "--internal") ||
+            (!prefix(argv[1], "still-") && !prefix(argv[1], "bv-"))) {
+            say("REFUSE: invalid backup option\n"); return 1;
+        }
+        internal_backup = 1;
     }
     if (argc >= 3) {
         slot = parse_hex(argv[2]);

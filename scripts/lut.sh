@@ -38,9 +38,22 @@
 set -u
 
 D=/opt/usr/nx-ks
+DATA=${NXWA_DATA_ROOT:-/opt/usr/nxwa-data}
 BB=$D/busybox
+if [ -r "$D/storage-config.sh" ]; then
+    . "$D/storage-config.sh" || exit 1
+elif [ -e "$DATA/storage.conf" ] || [ -L "$DATA/storage.conf" ]; then
+    echo 'ERR storage config reader missing' >&2; exit 1
+fi
 TD=$D/lut                       # 工具目录（随包安装：scripts/lut -> /opt/usr/nx-ks/lut）
-LAB=/mnt/mmc/looks              # 滤镜库：*.cube / *.bin
+case "${LUT_STORAGE:-sd}" in
+  sd) LAB=/mnt/mmc/looks; PD=/mnt/mmc/lut/state ;;
+  internal)
+    LAB=$DATA/lut/looks; PD=$DATA/lut/state
+    [ "${LUT_BACKUP:-internal}" = internal ] || { echo 'ERR internal LUT library requires internal backup' >&2; exit 1; }
+    LUT_BACKUP=internal; export LUT_BACKUP ;;
+  *) echo 'ERR invalid LUT_STORAGE' >&2; exit 1 ;;
+esac
 TRASH=$LAB/_trash               # 下架区（不是删除）
 # ★ 2026-11-13：状态目录一分为二。这张 exFAT 卡已经被 chkdsk 反复修过
 #   （state 里查出 556 个 order-N 副本），根因是「高频重写同名小文件」——
@@ -72,12 +85,16 @@ command -v nx_recover >/dev/null 2>&1 || nx_recover() { return 0; }
 command -v nx_remove >/dev/null 2>&1 || nx_remove() { $BB rm -f "$1"; }
 
 ST=$(nx_ram lut)                # 易失：还原点、日志、标志（tmpfs，重启即清）
-PD=/mnt/mmc/lut/state           # 持久：只有库顺序与转换缓存
+# PD is chosen with LAB above; only ordering and conversion cache persist.
 SLOT=0x81119F00                 # A18
 STOCK_SLOT=0x81115200           # A17 原厂表（强度 0 端基准）
-# ★ 目录名里的 nxwa 是历史落盘路径：nx_regtabwrite.arm 内硬编码同名路径，
-#   单改这里会让备份与读取落到两个目录，改名必须同步重编该二进制。
-BAKDIR=/mnt/mmc/nxwa_regtab_20261018   # 原厂登记表备份（Still6 / BV12）
+# Both paths are fixed in nx_regtabwrite; selection is opt-in and per session.
+case "${LUT_BACKUP:-sd}" in
+  sd) LUT_BACKUP=sd; BAKDIR=/mnt/mmc/nxwa_regtab_20261018 ;;
+  internal) BAKDIR=/opt/usr/nxwa-data/lut/backup ;;
+  *) echo 'ERR invalid LUT_BACKUP' >&2; exit 1 ;;
+esac
+export LUT_BACKUP
 STILLBAK=$BAKDIR/still6_orig.bin
 BVBAK=$BAKDIR/bv12_orig.bin
 ORD=$PD/order                   # 库顺序 + 收藏
@@ -97,6 +114,35 @@ MIX=$(pick_tool lutmix.arm)
 KICK=$(pick_tool nx_lutload.arm)
 
 die() { echo "ERR $*"; exit 1; }
+
+# Call under lut.lock before creating or reusing a session. Old unmarked
+# sessions belong to the original SD backend. Never infer a new backend for a
+# session which may already have altered a registry table.
+backup_mode_pin() {
+    [ -d "$ST" ] || $BB mkdir -p "$ST" || return 1
+    if [ "$LUT_BACKUP" = internal ]; then
+        _paths=$("$REGT" backup-paths --internal 2>/dev/null) || return 1
+        printf '%s\n' "$_paths" | $BB awk \
+            '$0 == "/opt/usr/nxwa-data/lut/backup/still6_orig.bin" {s=1}
+             $0 == "/opt/usr/nxwa-data/lut/backup/bv12_orig.bin" {b=1}
+             END {exit !(s && b)}' || return 1
+    fi
+    if [ -f "$ST/backup-mode" ]; then
+        IFS= read -r _saved < "$ST/backup-mode" || return 1
+        [ "$_saved" = "$LUT_BACKUP" ] || return 1
+    elif [ -f "$ST/ready" ] || [ -f "$ST/current" ] || [ -f "$ST/a18_orig.bin" ]; then
+        [ "$LUT_BACKUP" = sd ] || return 1
+    fi
+    printf '%s\n' "$LUT_BACKUP" > "$ST/backup-mode" || return 1
+}
+
+reg_table() {
+    if [ "$LUT_BACKUP" = internal ]; then
+        "$REGT" "$1" "${2:-$SLOT}" --internal
+    else
+        "$REGT" "$@"
+    fi
+}
 
 # 关机取证（15.1 debug）：每次落地/还原往 SD 记一行，和 pwrlog.sh 的时间轴对齐。
 # 没装 pwrlog.sh 就静默跳过，绝不因为日志影响 apply。
@@ -329,6 +375,10 @@ kick_current() {
 
 # ---------- 写槽 + 改三张登记表（apply 与 mix 共用） ----------
 commit_table() {
+    if [ -f /usr/lib/libnx500_native_features.so ]; then
+        [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || die "Reframe LUT compatibility check failed"
+    fi
+    backup_mode_pin || die "LUT backup mode unavailable or differs from active session"
     label=$1
     table=$2
     tm "enter"
@@ -367,16 +417,16 @@ commit_table() {
     # 只改 Still6 会出现「取景有滤镜、照片没有」，所以两条都指向工作槽。
     $BB mkdir -p "$BAKDIR" || die "cannot create $BAKDIR"
     if [ -f "$STILLBAK" ]; then
-        "$REGT" still-write "$SLOT" > "$ST/still.log" 2>&1
+        reg_table still-write "$SLOT" > "$ST/still.log" 2>&1
     else
-        "$REGT" still-set  "$SLOT" > "$ST/still.log" 2>&1
+        reg_table still-set  "$SLOT" > "$ST/still.log" 2>&1
     fi
     $BB grep -q 'READBACK ok' "$ST/still.log" || { cat "$ST/still.log"; die "still6 registry write failed"; }
     tm "still"
     if [ -f "$BVBAK" ]; then
-        "$REGT" bv-write "$SLOT" > "$ST/bv.log" 2>&1
+        reg_table bv-write "$SLOT" > "$ST/bv.log" 2>&1
     else
-        "$REGT" bv-set  "$SLOT" > "$ST/bv.log" 2>&1
+        reg_table bv-set  "$SLOT" > "$ST/bv.log" 2>&1
     fi
     $BB grep -q 'READBACK ok' "$ST/bv.log" || { cat "$ST/bv.log"; die "bv12 registry write failed (stale nx_regtabwrite.arm?)"; }
     tm "bv"
@@ -696,6 +746,7 @@ blend)
 
 begin)
     need_tools
+    backup_mode_pin || die "LUT backup mode unavailable or differs from active session"
     $BB mkdir -p "$ST" "$PD" || die "cannot create $ST"
     # 每次进入都重新取一份"当前状态"作为本次会话的还原点。
     # 但有两种例外：
@@ -716,6 +767,7 @@ begin)
             die "off returned 0 but a look is still active; backup NOT replaced"
         fi
     fi
+    backup_mode_pin || die "LUT backup mode unavailable or differs from active session"
     "$SLOTW" read "$SLOT" "$ST/a18_orig.bin" > "$ST/begin.log" 2>&1 \
         || { cat "$ST/begin.log"; die "slot backup failed"; }
     $BB grep -q 'SLOT dumped' "$ST/begin.log" || { cat "$ST/begin.log"; die "slot backup not confirmed"; }
@@ -818,6 +870,8 @@ apply)
     ;;
 
 off)
+    need_tools
+    backup_mode_pin || die "LUT backup mode unavailable or differs from active session"
     # 登记表原厂值在卡上丢了的话，从随包副本补回。nx_regtabwrite.arm 里那两条
     # 路径是编译期硬编码的，脚本没法改，只能保证文件在那儿——否则 still/bv
     # 两项会被静默跳过，界面却照样报成功。
@@ -836,12 +890,16 @@ off)
     tm "videostop"
     # 指针表先于登记表恢复：让 p7 的档位选择回到内置表，再还原 View4/Still6/A18
     if [ -x "$D/lut/nx_lutptr.arm" ] && [ -f "$ST/lutptr.bak" ]; then
-        "$D/lut/nx_lutptr.arm" restore "$ST/lutptr.bak" > "$ST/off-lutptr.log" 2>&1 || true
+        "$D/lut/nx_lutptr.arm" restore "$ST/lutptr.bak" > "$ST/off-lutptr.log" 2>&1 || {
+            echo "ERR video LUT pointer restore failed; recovery state preserved ($ST/off-lutptr.log)"
+            exit 1
+        }
     fi
     tm "lutptr"
     # 真的没事可做 = 没有还原点，也没有正在生效的 look。只要有 current，
     # 内存里就确实挂着一张 LUT，不能因为还原点丢了就假装完成。
     if [ ! -f "$ST/a18_orig.bin" ] && [ ! -f "$ST/current" ]; then
+        [ -f "$ST/ready" ] || $BB rm -f "$ST/backup-mode"
         echo "OK nothing to restore"
         exit 0
     fi
@@ -850,11 +908,11 @@ off)
     "$REGT" view-restore > "$ST/off-view.log" 2>&1 || rc=1
     tm "view"
     if [ -f "$STILLBAK" ]; then
-        "$REGT" still-restore > "$ST/off-still.log" 2>&1 || rc=1
+        reg_table still-restore > "$ST/off-still.log" 2>&1 || rc=1
     fi
     tm "still"
     if [ -f "$BVBAK" ]; then
-        "$REGT" bv-restore > "$ST/off-bv.log" 2>&1 || rc=1
+        reg_table bv-restore > "$ST/off-bv.log" 2>&1 || rc=1
     fi
     tm "bv"
     # A18 写回源：优先本次会话 dump 的还原点，它坏了退到随包原厂基线。
@@ -888,6 +946,8 @@ off)
     # ★ 还原也走秒切。先恢复屏幕色彩（这一步本身可能让 p7 重新选表），
     #   再按硬件当前登记的地址 kick —— off 后 p7 可能已切回 A13/A17，
     #   盲目 kick A18 会把画面留在"原厂 A18"而不是 p7 认定的那一档。
+    # a18_orig.bin remains available after off; keep its backup backend pinned
+    # until the volatile state directory is cleared on a subsequent boot.
     $BB rm -f "$ST/ready" "$ST/current" "$ST/keep"
     oled_restore
     tm "oled"

@@ -1,10 +1,7 @@
 button|变焦缩放|zoomzoom.sh
 
 button|HDR|1HDR.sh
-button|LUT 滤镜|filter:lut
 
-button| Metol 版本 |ver.sh
-checkbox|摄像模式|camcorder_mode.sh
 
 button|返回|@/opt/usr/nx-ks/gui_ini.NX500
 button|取消|/opt/usr/nx-ks/gui_exit.sh

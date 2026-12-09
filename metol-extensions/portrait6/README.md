@@ -92,6 +92,42 @@ ARM 二进制与 x86-64 主机版给出**逐位相同的框**，说明模型路�
 
 迁移策略：以 0.4.1 的 `portrait6` 产物替换 EYE28 的眼库，**保留我们自己的 prepare/guards/launch-claim 守卫链**（哈希、回执、回滚不动）。
 
+## F1 部署包（仓库内，未上机）
+
+`deploy/` 是 **F1 形态**的完整载荷（`launcher=f1`、`target_root=/opt/usr/nx-ks/eyeaf`），
+与 `_deliverables/portrait6-20261202` 的区别只在"生效判据"：
+
+| 项 | 旧包（快照 / rescue） | F1 包 |
+|---|---|---|
+| 生效条件 | `$state/armed` 第一行的 boot_id ≠ 本次启动（快照恢复后的第一次启动） | `$state/enabled` 存在（安装器写入，删掉即下次启动回原厂） |
+| bootmode / p9 swap 判据 | 要求 1/3 + 恢复场景 | 不判（冷启动也生效） |
+| 回执 | `claim.arm` → `launch-claim`（O_EXCL，只能一次） | `launch.sh` 追加 `launch.log` |
+| 保留的门 | App 指纹白名单 + `verify-payload.sh` 整包哈希 | 同 |
+
+重新生成（**必须关掉 MSYS 路径转换**，否则 `/opt/usr/...` 会被改写成本机路径）：
+
+```sh
+MSYS_NO_PATHCONV=1 python contrib/nx500-eye-af/build_metol_bundle.py \
+  --output metol-extensions/portrait6/deploy \
+  --lib metol-extensions/portrait6/out/nxl-eye-af.so \
+  --profile portrait6 --launcher f1 --target-root /opt/usr/nx-ks/eyeaf
+```
+
+安装（相机端，**未在本版验证**）：
+
+```sh
+sh /opt/usr/nx-ks/eyeaf-install.sh check     # 机型/app 指纹/载荷/unit 预检
+sh /opt/usr/nx-ks/eyeaf-install.sh install   # 落 payload 到 p14 + unit ExecStart→launch.sh + enable
+sh /opt/usr/nx-ks/eyeaf-install.sh disable   # 下次启动回原厂
+sh /opt/usr/nx-ks/eyeaf-install.sh rollback  # 还原 unit
+```
+
+- 安装器改的是 unit 的 `ExecStart` 一行（备份在 `$STATE/unit.bak`），**不是** drop-in 的
+  `Environment=LD_PRELOAD` —— 后者没在机身验证过，且绕不过 App 指纹闸。
+- `deploy/nxl-eye-af.so` 被根 `.gitignore` 的 `*.so` 挡住，提交需 `git add -f`。
+- 测试：`test_server/nxui/test_portrait6_deploy.py`（包结构/判据语义）、
+  `test_eyeaf_install.py`（单元改写、幂等备份、开关、回滚、指纹闸）。
+
 ## 风险
 
 - 改启动链（`ExecStart→launch.sh`），失败可黑屏；必须走 `SAFETY_REVIEW` 四道门 + 备份回退。

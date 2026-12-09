@@ -36,7 +36,10 @@ struct input_event { long tv_sec, tv_usec; unsigned short type, code; int value;
 #define MENU_PAGE (MENU_COLS * MENU_ROWS)
 static struct nx_item items[NXUI_MAX_ITEMS];
 static const char *root = "/opt/usr/nx-ks";
-static int item_count, menu, page, live, dirty = 1, quit;
+static int item_count, menu, page, menu_cursor, live, dirty = 1, quit;
+/* NXUI_THEME=native：贴原厂视觉 —— 近黑底、1px 细边框、小圆角、青色强调、
+ * 顶栏/底栏改为无填充文字按钮。默认关，保留现有青绿皮肤做 A/B。 */
+static int native_theme;
 /* ── 两层滤镜：LUT(A18 槽) 与 FilmLab(prefman PW) ──────────────────
  * 2026-11-20 方案 2b：EV+WiFi 是唯一入口，菜单页里的「LUT」「FilmLab」
  * 不再 fork+exec 第二个 nxui（要 ~1 秒，且 pidof 会命中正在退出的自己 →
@@ -147,7 +150,9 @@ static const char *net_dir = "/proc/net";
  * 已经换到另一层，此时 recipes[busy_recipe] 会指到错的那张表，所以层号必须
  * 跟着一起记下来。 */
 static int backend_phase, busy_recipe = -1, busy_layer = L_PW, pipe_eof;
-static char output[4096], status[384] = "选择配方以预览 · 保存后保留设置";
+static char output[65536], status[384] = "选择配方以预览 · 保存后保留设置";
+static int output_overflow;
+static const char *engine_argv[9];
 /* 面板内横幅：脚本往 /tmp/nxui-banner 写一行 "<文字>\t<秒>"，面板读走删掉并
  * 自己在最上层画出来。用它替代 popup_timeout —— 后者是独立窗口，会被面板
  * 盖住，等于没有反馈。 */
@@ -160,6 +165,10 @@ static char dialog[1024];
 static int dialog_on;
 static struct nk_rect dialog_close;   /* 由绘制写入，点击时判命中 */
 static char menu_path[NXUI_PATH];
+static char parent_menu[NXUI_PATH];
+#define MENU_HISTORY_MAX 16
+static struct { char path[NXUI_PATH]; int page, cursor; } menu_history[MENU_HISTORY_MAX];
+static int menu_history_n;
 static char pending_menu[NXUI_PATH];
 static volatile sig_atomic_t interrupted;
 static Display *display;
@@ -247,10 +256,27 @@ static int checked(const char *name) {
     snprintf(path, sizeof path, "%s/auto/%s", root, base_name(name));
     return access(path, F_OK) == 0;
 }
+static int menu_rows(void) {
+    int n = item_count;
+    if (n > MENU_PAGE) n = MENU_PAGE;
+    if (n < 1) n = 1;
+    return (n + MENU_COLS - 1) / MENU_COLS;
+}
+static int menu_pages(void) {
+    return item_count > 0 ? (item_count + MENU_PAGE - 1) / MENU_PAGE : 1;
+}
 static void resize_panel(void) {
     /* 208 not 192：新增 14px 横向滚动条 + 5px 行距后，192 会把按钮行挤出
      * 面板底部（Nuklear 直接丢弃后续行，表现为按钮整行不渲染）。 */
-    height = menu ? 292 : 208;
+    height = 208;
+    if (menu) {
+        /* 只按实际条目数占行，不为整页空位预留：8 项 3 行时菜单页与滤镜页
+         * 同高，12 项 4 行才长出去。原厂菜单不会为空白留半屏。
+         * 只有一页时连翻页条都不画（见 draw），高度再省 28px。 */
+        height = 24 + menu_rows() * (native_theme ? 44 : 40) +
+                 (menu_pages() > 1 ? 80 : 52);
+        if (height < 208) height = 208;
+    }
     if (height > DisplayHeight(display, screen)) height = DisplayHeight(display, screen);
     XMoveResizeWindow(display, window, (DisplayWidth(display, screen)-width)/2,
         DisplayHeight(display, screen)-height, (unsigned)width, (unsigned)height);
@@ -310,7 +336,7 @@ static void toggle_lut_scope(void) {
 }
 static int load_menu(const char *source) {
     static struct nx_item pending[NXUI_MAX_ITEMS];
-    char next[NXUI_PATH]; int n;
+    char next[NXUI_PATH], parent[NXUI_PATH] = ""; int n, i, kept = 0;
     /* 失败必须留一行可 grep 的日志：菜单读不出来时面板只会显示一句中文，
      * 而测试与现场排障都只看 stderr —— 之前「子菜单生成成功但没切过去」
      * 就是这么变成静默失败的。 */
@@ -322,11 +348,63 @@ static int load_menu(const char *source) {
         fprintf(stderr, "MENU FAIL parse file=%s items=%d\n", next, n);
         message("菜单读取失败 · 详情见日志"); return 0;
     }
+    /* Legacy menus keep their return item for mod_gui. In NXUI it supplies
+     * a fallback parent for a directly opened page; only the header draws it.
+     * Normal navigation follows the actual caller, including shared pages. */
+    if (strcmp(base_name(next), "gui_ini.NX500"))
+        nx_menu_path(root, "gui_ini.NX500", parent, sizeof parent);
+    for (i = 0; i < n; i++) {
+        const struct nx_item *it = &pending[i];
+        if (it->command[0] == '@' &&
+            (!strcmp(it->label, "返回") || !strcmp(it->label, "GO BACK") ||
+             !strcmp(it->label, "Back"))) {
+            if (!nx_menu_path(root, it->command, parent, sizeof parent)) {
+                message("菜单读取失败 · 详情见日志"); return 0;
+            }
+            continue;
+        }
+        if (kept != i) pending[kept] = pending[i];
+        kept++;
+    }
+    n = kept;
+    if (!n) { message("菜单读取失败 · 详情见日志"); return 0; }
     memcpy(items, pending, (size_t)n * sizeof *items);
     snprintf(menu_path, sizeof menu_path, "%s", next);
-    item_count = n; page = 0; menu = 1;
+    snprintf(parent_menu, sizeof parent_menu, "%s", parent);
+    item_count = n; page = 0; menu_cursor = 0; menu = 1;
     fprintf(stderr, "MENU file=%s items=%d\n", menu_path, item_count);
     resize_panel(); return 1;
+}
+static int enter_menu(const char *source) {
+    char previous[NXUI_PATH]; int previous_page = page, previous_cursor = menu_cursor;
+    if (menu_history_n >= MENU_HISTORY_MAX) {
+        message("菜单层级过深 · 请先返回"); return 0;
+    }
+    snprintf(previous, sizeof previous, "%s", menu_path);
+    if (!load_menu(source)) return 0;
+    if (previous[0] && strcmp(previous, menu_path)) {
+        snprintf(menu_history[menu_history_n].path, NXUI_PATH, "%s", previous);
+        menu_history[menu_history_n].page = previous_page;
+        menu_history[menu_history_n++].cursor = previous_cursor;
+    }
+    return 1;
+}
+static void back_menu(void) {
+    if (menu_history_n) {
+        int at = menu_history_n - 1;
+        if (load_menu(menu_history[at].path)) {
+            page = menu_history[at].page;
+            if (page >= menu_pages()) page = menu_pages() - 1;
+            menu_cursor = menu_history[at].cursor;
+            if (menu_cursor < page * MENU_PAGE || menu_cursor >= item_count)
+                menu_cursor = page * MENU_PAGE;
+            menu_history_n = at;
+        }
+    } else if (parent_menu[0]) {
+        char target[NXUI_PATH];
+        snprintf(target, sizeof target, "%s", parent_menu);
+        load_menu(target);
+    }
 }
 static void choose(int index) {
     if (count <= 0 || queue.close_requested) return;
@@ -343,6 +421,7 @@ static void read_output(void) {
     if (child_fd < 0) return;
     while ((n = read(child_fd, buf, sizeof buf)) > 0) {
         int keep = (int)n;
+        if (keep > (int)sizeof(output)-1-output_len) output_overflow = 1;
         if (keep > (int)sizeof(output)-1-output_len) keep = (int)sizeof(output)-1-output_len;
         if (keep > 0) { memcpy(output + output_len, buf, (size_t)keep); output_len += keep; }
     }
@@ -385,6 +464,7 @@ static int start_child(int kind, int index, const char *command) {
         /* 引擎的动词走 sh 解释，不走 `bash -c "<path> verb"`：后者要求引擎带
          * 可执行位，而 apply/preview 一直是不需要的 —— 同一条链上出现两种
          * 前提只会让部署状态更难判断。 */
+        else if (kind == 12) execv("/bin/sh", (char *const *)engine_argv);
         else if (kind == 7) execl("/bin/sh", "sh", engine, "neutral", (char *)0);
         else if (kind == 8) execl("/bin/sh", "sh", engine, "off", (char *)0);
         else execl("/bin/bash", "bash", "-c", command, (char *)0);
@@ -394,7 +474,7 @@ static int start_child(int kind, int index, const char *command) {
     close(pipefd[1]); fcntl(pipefd[0], F_SETFL, O_NONBLOCK);
     child_fd = pipefd[0]; child = pid; busy_kind = kind;
     busy_recipe = index; busy_layer = (int)(cur - layers); backend_phase = 0; pipe_eof = 0;
-    child_started = now_ms(); child_timed_out = 0; output_len = 0;
+    child_started = now_ms(); child_timed_out = 0; output_len = 0; output_overflow = 0;
     output[0] = 0;
     if (kind == 1) preview_status(); else message("正在执行…");
     return 1;
@@ -435,9 +515,13 @@ static void poll_child(void) {
     if (result == 0) {
         long long age = now_ms() - child_started;
         /* LUT apply/off include synchronous camera events. Give a slow event
-         * time to finish and allow its restoration handler to run on TERM. */
-        long long limit = busy_layer == L_LUT && (busy_kind == 1 || busy_kind == 8) ? 30000 : 12000;
-        long long grace = busy_layer == L_LUT && (busy_kind == 1 || busy_kind == 8) ? 5000 : 1000;
+         * time to finish and allow its restoration handler to run on TERM.
+         * RVF start 也要放宽：它要等 radio 把 uap0 拉起来并回报 ready，
+         * 5 秒轮询只是脚本内部的上限，前面还有射频准备。 */
+        int slow = (busy_layer == L_LUT && (busy_kind == 1 || busy_kind == 8)) ||
+                   busy_kind == 9;
+        long long limit = slow ? 30000 : 12000;
+        long long grace = slow ? 5000 : 1000;
         if (age > limit && !child_timed_out) {
             child_timed_out = 1; kill(-child, SIGTERM);
             message("后端超时 · 正在停止，请检查相机状态");
@@ -447,7 +531,7 @@ static void poll_child(void) {
     }
     if (result < 0 && errno == EINTR) return;
     read_output(); close(child_fd); child_fd = -1; child = 0;
-    success = result > 0 && !child_timed_out && WIFEXITED(code) && WEXITSTATUS(code) == 0 &&
+    success = result > 0 && !child_timed_out && !output_overflow && WIFEXITED(code) && WEXITSTATUS(code) == 0 &&
         !strstr(output, "VERIFY-FAIL") && !strstr(output, "REJECT");
     fprintf(stderr, "BACKEND kind=%d ok=%d elapsed_ms=%lld output=%s\n", busy_kind, success, now_ms()-child_started, output);
     if (busy_kind == 1) {
@@ -470,7 +554,7 @@ static void poll_child(void) {
         else if (!success) { bl->q.close_requested = 0; bl->q.commit_requested = 0; }
         drain_on_close = 0;
     } else if (busy_kind == 3) {
-        if (success && load_menu(pending_menu)) message("请选择菜单项");
+        if (success && enter_menu(pending_menu)) message("请选择菜单项");
         else message("子菜单生成失败 · 可重新进入");
         pending_menu[0] = 0;
     } else if (busy_kind == 4) {
@@ -497,6 +581,44 @@ static void poll_child(void) {
         message(success ? "已还原中性 · 切档或重启回原厂" : "还原失败 · 详情见日志");
     } else if (busy_kind == 8) {
         message(success ? "已还原原厂表" : "还原失败 · 详情见日志");
+    } else if (busy_kind == 9) {
+        /* 面板已让位：启动成功静默退出，失败把原因留给下次开面板
+         * （banner 是面板重开时才读的，此时屏幕上已经没有面板可报错）。 */
+        if (!success) {
+            FILE *bf = fopen("/tmp/nxui-banner", "w");
+            if (bf) { fprintf(bf, "%s\t5\n", "图传启动失败 · 见 /tmp/nxui-rvf.log"); fclose(bf); }
+        }
+        quit = 1;
+    } else if (busy_kind == 10) {
+        /* status 是白名单 KEY=VALUE；多行压成一行放进状态栏。 */
+        char one[160]; size_t n = 0;
+        const char *p;
+        for (p = output; *p && n + 1 < sizeof one; p++)
+            one[n++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
+        one[n] = 0;
+        if (success) { snprintf(status, sizeof status, "图传 %s", one); dirty = 1; }
+        else message("图传状态读取失败");
+    } else if (busy_kind == 11) {
+        /* toggle 的第一段：status 回来了，按 running 决定起还是停。 */
+        char cmd[256];
+        if (!success) message("图传状态读取失败");
+        else if (strstr(output, "running=1")) {
+            snprintf(cmd, sizeof cmd, "sh %s/nxwifi-rvf.sh stop >/tmp/nxui-rvf.log 2>&1", root);
+            if (start_child(2, -1, cmd)) message("正在停止图传…");
+            else message("图传停止失败");
+        } else if (!focus_saved || prev_focus == None) {
+            message("找不到原厂窗口 · 无法启动图传");
+        } else {
+            snprintf(cmd, sizeof cmd, "sh %s/nxwifi-rvf.sh start %lu >/tmp/nxui-rvf.log 2>&1",
+                     root, (unsigned long)prev_focus);
+            if (!start_child(9, -1, cmd)) message("图传启动失败 · 无法创建进程");
+            else {
+                restore_focus();
+                XUnmapWindow(display, window);
+                XSync(display, False);
+                panel_unmapped = 1;
+            }
+        }
     } else if (busy_kind == 5) {
         /* 库变更后重跑 `lut.sh list`：输出就是新的顺序。列表只属于 LUT 层，
          * 重建成败与当前停在哪一层无关 —— 临时切过去再切回来。 */
@@ -521,7 +643,10 @@ static void poll_child(void) {
                 const char *nl = strchr(e, '\n');
                 size_t len = nl ? (size_t)(nl - e) : strlen(e);
                 if ((len > 3 && (!strncmp(e, "ERR", 3) || !strncmp(e, "FAIL", 4))) ||
-                    (len > 6 && !strncmp(e, "REJECT", 6))) {
+                    (len > 6 && !strncmp(e, "REJECT", 6)) ||
+                    /* nxwifi-rvf.sh 的失败行是 RVF_ERROR/RVF_BUSY/RVF_CONFLICT…，
+                     * 不匹配 ERR/FAIL 就会被当成"命令已完成"。 */
+                    (len > 4 && !strncmp(e, "RVF_", 4))) {
                     hit = e; hitlen = len;
                 }
                 if (!nl) break;
@@ -723,14 +848,15 @@ static int run_engine(const char *verb, const char *a1, const char *a2,
 }
 static int run_engine4(const char *verb, const char *a1, const char *a2,
                        const char *a3, const char *a4, int refresh) {
-    char cmd[700];
-    if (a4) snprintf(cmd, sizeof cmd, "sh %s %s %s %s %s %s", engine, verb, a1, a2, a3, a4);
-    else if (a3) snprintf(cmd, sizeof cmd, "sh %s %s %s %s %s", engine, verb, a1, a2, a3);
-    else if (a2) snprintf(cmd, sizeof cmd, "sh %s %s %s %s", engine, verb, a1, a2);
-    else if (a1) snprintf(cmd, sizeof cmd, "sh %s %s %s", engine, verb, a1);
-    else snprintf(cmd, sizeof cmd, "sh %s %s", engine, verb);
+    int n = 0;
+    engine_argv[n++] = "sh"; engine_argv[n++] = engine; engine_argv[n++] = verb;
+    if (a1) engine_argv[n++] = a1;
+    if (a2) engine_argv[n++] = a2;
+    if (a3) engine_argv[n++] = a3;
+    if (a4) engine_argv[n++] = a4;
+    engine_argv[n] = NULL;
     refresh_after = refresh;
-    if (!start_child(2, -1, cmd)) { refresh_after = 0; return 0; }
+    if (!start_child(12, -1, NULL)) { refresh_after = 0; return 0; }
     return 1;
 }
 static int busy_guard(void) {
@@ -905,11 +1031,19 @@ static void bump_strength(int delta) {
 }
 
 /* 按键/触摸的语义分发：把「哪个键」和「做什么」解耦，键位表才好换。 */
+static void activate_item(int index);
 static void do_action(int act) {
     if (act == ACT_NONE) return;
     /* 对话框是模态：任何退出类按键先把它收掉，不让按键穿到底下 */
-    if (dialog_on) { dialog_on = 0; dirty = 1; return; }
-    if (act == ACT_CLOSE) { queue.close_requested = 1; return; }
+    if (dialog_on) {
+        if (act == ACT_OK || act == ACT_CLOSE) { dialog_on = 0; dirty = 1; }
+        return;
+    }
+    if (act == ACT_CLOSE) {
+        if (menu && (menu_history_n || parent_menu[0])) back_menu();
+        else queue.close_requested = 1;
+        return;
+    }
     /* 换层键在菜单页也认：菜单 → 进 LUT 层（入口语义不变，只是少按一次）。
      * 它必须在 `if (menu) return` 之前 —— 否则在菜单页按 WiFi 什么都不会发生。 */
     if (act == ACT_SWITCH) {
@@ -920,7 +1054,21 @@ static void do_action(int act) {
         dirty = 1;
         return;
     }
-    if (menu) return;                 /* 菜单模式不抢按键，行为与旧版一致 */
+    if (menu) {
+        int delta = 0;
+        if (act == ACT_PREV || act == ACT_DEC) delta = -1;
+        else if (act == ACT_NEXT || act == ACT_INC) delta = 1;
+        else if (act == ACT_LEFT) delta = -1;
+        else if (act == ACT_RIGHT) delta = 1;
+        else if (act == ACT_OK && item_count > 0) { activate_item(menu_cursor); return; }
+        if (delta && item_count > 0) {
+            menu_cursor = (menu_cursor + delta + item_count) % item_count;
+            page = menu_cursor / MENU_PAGE;
+            fprintf(stderr, "MENU_CURSOR index=%d page=%d\n", menu_cursor, page);
+            dirty = 1;
+        }
+        return;
+    }
     switch (act) {
     case ACT_PREV: choose(selected - 1); break;
     case ACT_NEXT: choose(selected + 1); break;
@@ -992,6 +1140,57 @@ static void activate_item(int index) {
         snprintf(return_menu, sizeof return_menu, "%s", menu_path);
         menu = 0; set_layer(want); resize_panel(); dirty = 1; return;
     }
+    /* 图传（RVF）会话。三条语义在这里定死：
+     *   1) 先起会话、成功后再 unmap 面板 —— fork 失败时面板还在，能当场报错；
+     *      起会话的几秒里面板让位，原厂取景不被遮挡；
+     *   2) 输入随焦点交回原厂（restore_focus），NXUI 不再读键；
+     *   3) 启动命令一旦结束就退出面板，不驻留等图传退出 —— 会话的退出归属
+     *      是原厂（半按/网页 stop），NXUI 只负责把面板收干净。
+     * start 必须用原厂窗口 ID：rvf 的预检和回场判据都按它认调用方。 */
+    if (!strncmp(it->command, "rvf:", 4)) {
+        const char *verb = it->command + 4;
+        char cmd[256];
+        if (!live) { message("演示模式 · 未执行菜单命令"); return; }
+        if (!strcmp(verb, "start")) {
+            if (child) { message("请等待当前操作完成"); return; }
+            if (!focus_saved || prev_focus == None) { message("找不到原厂窗口 · 无法启动图传"); return; }
+            snprintf(cmd, sizeof cmd, "sh %s/nxwifi-rvf.sh start %lu >/tmp/nxui-rvf.log 2>&1",
+                     root, (unsigned long)prev_focus);
+            if (!start_child(9, -1, cmd)) { message("图传启动失败 · 无法创建进程"); return; }
+            restore_focus();
+            XUnmapWindow(display, window);
+            XSync(display, False);
+            panel_unmapped = 1;
+            return;
+        }
+        if (!strcmp(verb, "stop")) {
+            if (child) { message("请等待当前操作完成"); return; }
+            snprintf(cmd, sizeof cmd, "sh %s/nxwifi-rvf.sh stop >/tmp/nxui-rvf.log 2>&1", root);
+            if (start_child(2, -1, cmd)) message("正在停止图传…");
+            else message("图传停止失败");
+            return;
+        }
+        /* 一个入口：先问在不在跑。在跑就停（面板留着报结果），没跑就起
+         * （面板让位并退出，与 rvf:start 同一条路径）。分成「开/停」两个
+         * 按钮只有在两个状态都常常手动切换时才划算；实际上停图传几乎都
+         * 由半按或网页发起，多出来的那个按钮长期是死键。 */
+        if (!strcmp(verb, "toggle")) {
+            if (child) { message("请等待当前操作完成"); return; }
+            snprintf(cmd, sizeof cmd, "sh %s/nxwifi-rvf.sh status 2>&1", root);
+            if (start_child(11, -1, cmd)) message("正在检查图传状态…");
+            else message("图传状态读取失败");
+            return;
+        }
+        if (!strcmp(verb, "status")) {
+            if (child) { message("请等待当前操作完成"); return; }
+            snprintf(cmd, sizeof cmd, "sh %s/nxwifi-rvf.sh status 2>&1", root);
+            if (start_child(10, -1, cmd)) message("正在读取图传状态…");
+            else message("图传状态读取失败");
+            return;
+        }
+        message("未知图传命令");
+        return;
+    }
     if (it->command[0] == '@') {
         if (strstr(it->command, "gui_filmlab1b")) { menu = 0; resize_panel(); return; }
         if (live && (!strncmp(it->command, "@/tmp/gui_br.", 13) ||
@@ -1003,7 +1202,7 @@ static void activate_item(int index) {
                 message("无法生成子菜单");
             return;
         }
-        load_menu(it->command); return;
+        enter_menu(it->command); return;
     }
     if (!strcmp(it->command, " ") || !*it->command) return;
     /* A menu operation supersedes any browsing request not yet dispatched. */
@@ -1088,14 +1287,14 @@ static int scrollbar_row(struct nk_context *c, int sel, int n, int m1, int m2)
         if (n > 1) want = (int)(ratio * (float)(n - 1) + 0.5f);
     }
     if (!down) bar_drag = 0;
-    nk_fill_rect(cv, track, 4.0f, nk_rgb(45, 53, 59));
+    nk_fill_rect(cv, track, 4.0f, native_theme ? nk_rgb(38, 38, 38) : nk_rgb(45, 53, 59));
     fill = nk_rect(track.x, track.y, ratio * track.w, track.h);
-    if (fill.w > 0.0f) nk_fill_rect(cv, fill, 4.0f, nk_rgb(88, 111, 79));
+    if (fill.w > 0.0f) nk_fill_rect(cv, fill, 4.0f, native_theme ? nk_rgb(52, 96, 102) : nk_rgb(88, 111, 79));
     /* A/B 刻度画在轨道之上、滑块之下：比轨道高 6px，拇指也能看见。 */
     if (n > 1) {
         struct nk_color mark[2];
         int mm[2], k;
-        mark[0] = nk_rgb(203, 233, 153);   /* A：与面板强调色一致 */
+        mark[0] = native_theme ? nk_rgb(94, 200, 216) : nk_rgb(203, 233, 153);   /* A：与强调色一致 */
         mark[1] = nk_rgb(235, 176, 122);   /* B：暖橙，和 A 一眼分得开 */
         mm[0] = m1; mm[1] = m2;
         for (k = 0; k < 2; k++) {
@@ -1109,16 +1308,25 @@ static int scrollbar_row(struct nk_context *c, int sel, int n, int m1, int m2)
     knob.w = kw; knob.h = 12.0f;
     knob.x = track.x + ratio * (track.w - kw);
     knob.y = b.y + (b.h - knob.h) * 0.5f;
-    nk_fill_rect(cv, knob, 4.0f, nk_rgb(203, 233, 153));
+    nk_fill_rect(cv, knob, 4.0f, native_theme ? nk_rgb(94, 200, 216) : nk_rgb(203, 233, 153));
     if (want >= 0 && want != sel) {
         fprintf(stderr, "BAR sel=%d want=%d x=%.0f\n", sel, want, c->input.mouse.pos.x);
         return want;
     }
     return -1;
 }
+static void blue_selection(struct nk_style_button *style) {
+    struct nk_color fill = nk_rgb(94,200,216), text = nk_rgb(12,22,25);
+    style->normal = nk_style_item_color(fill);
+    style->hover = nk_style_item_color(fill);
+    style->active = nk_style_item_color(nk_rgb(140,225,235));
+    style->text_normal = style->text_hover = style->text_active = text;
+    style->border = 2;
+    style->border_color = fill;
+}
 static void draw(void) {
     char line[320]; int i, start;
-    struct nk_color accent = nk_rgb(203, 233, 153);
+    struct nk_color accent = native_theme ? nk_rgb(94, 200, 216) : nk_rgb(203, 233, 153);
     if (nk_begin(ctx, "NXWA", nk_rect(0, 0, (float)width, (float)height), NK_WINDOW_NO_SCROLLBAR)) {
         /* 顶栏四格（356+104×3 + 间距 ≈ 680 < 面板内宽 704）。
          * 第三格是「混合」入口：机身实测没有 F2 这类键（2026-10-17 双探针），
@@ -1126,17 +1334,26 @@ static void draw(void) {
          * 非 LUT 模式用空 label 占位 —— 行是手动 push 的，格数必须对满。 */
         if (menu) {
             /* 菜单页：EV+WiFi 打开的第一层。右上角那个「滤镜」是回到上次
-             * 所在滤镜层的快捷方式，不是第二个入口 —— 两个页签在滤镜页里。 */
+             * 所在滤镜层的快捷方式，不是第二个入口 —— 两个页签在滤镜页里。
+             * native 主题把顶栏做成原厂式文字条：无填充、无边框，标题降为
+             * 次要色 —— 原厂菜单不会在标题上使用强调色。 */
+            struct nk_style_button saved = ctx->style.button;
+            if (native_theme) {
+                ctx->style.button.normal = nk_style_item_color(nk_rgba(0, 0, 0, 0));
+                ctx->style.button.hover = nk_style_item_color(nk_rgba(255, 255, 255, 16));
+                ctx->style.button.active = nk_style_item_color(nk_rgba(255, 255, 255, 32));
+                ctx->style.button.border = 0;
+            }
             nk_layout_row_begin(ctx, NK_STATIC, 24, 4);
             nk_layout_row_push(ctx, 300);
-            nk_label_colored(ctx, "Metol  /  菜单", NK_TEXT_LEFT, accent);
+            nk_label_colored(ctx, "Metol  /  菜单", NK_TEXT_LEFT,
+                             native_theme ? nk_rgb(176, 176, 176) : accent);
             nk_layout_row_push(ctx, 96);
-            /* 「返回 / 取消」常驻顶栏 —— 原来它们是菜单文件里的最后两项，
-             * 排在末页，翻两页才够得着（用户明确否掉这一点）。 */
-            if (nk_button_label(ctx, "返回")) {
-                if (!strstr(menu_path, "gui_ini.NX500") && load_menu("gui_ini.NX500")) dirty = 1;
-                else queue.close_requested = 1;
-            }
+            /* Back means one level, close always means close. The root has
+             * no Back button, so the two actions never become duplicates. */
+            if (menu_history_n || parent_menu[0]) {
+                if (nk_button_label(ctx, "返回")) back_menu();
+            } else nk_label(ctx, "", NK_TEXT_LEFT);
             nk_layout_row_push(ctx, 96);
             if (nk_button_label(ctx, "滤镜")) {
                 snprintf(return_menu, sizeof return_menu, "%s", menu_path);
@@ -1145,17 +1362,16 @@ static void draw(void) {
             nk_layout_row_push(ctx, 96);
             if (nk_button_label(ctx, "关闭")) queue.close_requested = 1;
             nk_layout_row_end(ctx);
+            ctx->style.button = saved;
         } else {
             /* 滤镜页：两个页签就是两层。点页签 = 进程内换层，不重启进程，
              * 也不碰任何一层的相机状态（LUT 走 A18，PW 走 prefman）。 */
-            /* 页签用「有色标签 + ●」表示当前层，另一层才是按钮：
-             * nk_selectable_label 的选中态只是换文字颜色，在这套深色皮肤上
-             * 几乎看不出来（实测两页签长得一模一样），所以不用它。 */
+            /* Current tab and selected card share the same opaque blue fill. */
             nk_bool on_lut = (cur == &layers[L_LUT]);
             /* 宽度对调（LUT 132→152、FILMLAB 152→132）：LUT 页签在 vlog 域要
              * 写 "● LUT·VLOG"，132 减去两侧 padding 只剩 116，正好卡在边缘；
              * FILMLAB 8 个字符在 132 里仍有富余。总宽 284 不变。 */
-            nk_layout_row_begin(ctx, NK_STATIC, 24, 5);
+            nk_layout_row_begin(ctx, NK_STATIC, 24, on_lut ? 5 : 4);
             nk_layout_row_push(ctx, 152);
             /* ★ 当前层的页签也必须是按钮：再点一次 = 换 LUT 的输入域
              *   （std ⇄ vlog），vlog 表因此不需要第三个页签。
@@ -1164,56 +1380,76 @@ static void draw(void) {
              *   文字色、在这套深色皮肤上看不出来；可 label 没有命中区，
              *   「再点一次」就落空了。 */
             {
-                const char *tab = !on_lut ? "LUT" : (lut_scope ? "● LUT·VLOG" : "● LUT");
-                struct nk_color tn = ctx->style.button.text_normal,
-                                 th = ctx->style.button.text_hover,
-                                 ta = ctx->style.button.text_active;
-                if (on_lut) {
-                    ctx->style.button.text_normal = accent;
-                    ctx->style.button.text_hover = accent;
-                    ctx->style.button.text_active = accent;
-                }
+                const char *tab = on_lut && lut_scope ? "LUT·VLOG" : "LUT";
+                struct nk_style_button saved = ctx->style.button;
+                if (on_lut) blue_selection(&ctx->style.button);
                 if (nk_button_label(ctx, tab)) {
                     if (on_lut) toggle_lut_scope();
                     else set_layer(L_LUT);
                 }
-                if (on_lut) {
-                    ctx->style.button.text_normal = tn;
-                    ctx->style.button.text_hover = th;
-                    ctx->style.button.text_active = ta;
-                }
+                ctx->style.button = saved;
             }
             nk_layout_row_push(ctx, 132);
-            if (!on_lut) nk_label_colored(ctx, "● FILMLAB", NK_TEXT_CENTERED, accent);
-            else if (nk_button_label(ctx, "FILMLAB")) set_layer(L_PW);
-            /* 混合只属于 LUT 层。PW 层也留着这个按钮：换层后入口凭空消失
-             * 会让人以为功能没了，点了给一句说明比藏起来好。 */
-            nk_layout_row_push(ctx, 124);
-            if (nk_button_label(ctx, ui_mode == UI_MIX ? "退出混合" : "混合")) toggle_mix();
-            nk_layout_row_push(ctx, 126);
+            {
+                struct nk_style_button saved = ctx->style.button;
+                if (!on_lut) blue_selection(&ctx->style.button);
+                if (nk_button_label(ctx, "FILMLAB")) set_layer(L_PW);
+                ctx->style.button = saved;
+            }
+            /* Mixing is a LUT action; FilmLab keeps only its usable controls. */
+            if (on_lut) {
+                nk_layout_row_push(ctx, 124);
+                if (nk_button_label(ctx, ui_mode == UI_MIX ? "退出混合" : "混合")) toggle_mix();
+            }
+            nk_layout_row_push(ctx, on_lut ? 126 : 190);
             if (nk_button_label(ctx, "菜单")) {
                 /* 回进滤镜前的那个菜单页（通常是 gui_evwifi），不是主菜单 */
                 load_menu(return_menu[0] ? return_menu : "gui_ini.NX500");
             }
-            nk_layout_row_push(ctx, 126);
+            nk_layout_row_push(ctx, on_lut ? 126 : 190);
             if (nk_button_label(ctx, "关闭")) queue.close_requested = 1;
             nk_layout_row_end(ctx);
         }
         if (menu) {
+            int last;
             start = page * MENU_PAGE;
-            nk_layout_row_dynamic(ctx, 40, MENU_COLS);
-            for (i = start; i < start + MENU_PAGE; i++) {
-                if (i >= item_count) { nk_label(ctx, "", NK_TEXT_LEFT); continue; }
+            last = item_count < start + MENU_PAGE ? item_count : start + MENU_PAGE;
+            nk_layout_row_dynamic(ctx, native_theme ? 44 : 40, MENU_COLS);
+            for (i = start; i < last; i++) {
                 if (!strcmp(base_name(items[i].command), "telnet_toggle.sh"))
                     nx_services_label(&services, line, sizeof line);
                 else snprintf(line, sizeof line, "%s%s", items[i].checkbox ? (checked(items[i].command) ? "[开] " : "[关] ") : "", items[i].label);
-                if (nk_button_label(ctx, line)) { activate_item(i); break; }
+                {
+                    struct nk_style_button saved_button = ctx->style.button;
+                    if (i == menu_cursor) blue_selection(&ctx->style.button);
+                    if (nk_button_label(ctx, line)) {
+                        ctx->style.button = saved_button;
+                        menu_cursor = i;
+                        activate_item(i);
+                        break;
+                    }
+                    ctx->style.button = saved_button;
+                }
             }
-            nk_layout_row_dynamic(ctx, 32, MENU_COLS);
-            if (nk_button_label(ctx, "上一页")) { page = page > 0 ? page - 1 : (item_count-1)/MENU_PAGE; dirty = 1; }
-            snprintf(line, sizeof line, "%d / %d", page + 1, (item_count+MENU_PAGE-1)/MENU_PAGE);
-            nk_label(ctx, line, NK_TEXT_CENTERED);
-            if (nk_button_label(ctx, "下一页")) { page = (page+1) % ((item_count+MENU_PAGE-1)/MENU_PAGE); dirty = 1; }
+            /* 只补满当前这一行，不画整页空行 —— 否则 8 项也会占掉 4 行，
+             * 菜单页就永远比滤镜页高出一截。 */
+            for (; (i - start) % MENU_COLS; i++) nk_label(ctx, "", NK_TEXT_LEFT);
+            if (menu_pages() > 1) {
+                struct nk_style_button saved = ctx->style.button;
+                if (native_theme) {
+                    ctx->style.button.normal = nk_style_item_color(nk_rgba(0, 0, 0, 0));
+                    ctx->style.button.hover = nk_style_item_color(nk_rgba(255, 255, 255, 16));
+                    ctx->style.button.active = nk_style_item_color(nk_rgba(255, 255, 255, 32));
+                    ctx->style.button.border = 0;
+                }
+                nk_layout_row_dynamic(ctx, native_theme ? 28 : 32, MENU_COLS);
+                if (nk_button_label(ctx, "上一页")) { page = page > 0 ? page - 1 : (item_count-1)/MENU_PAGE; menu_cursor = page * MENU_PAGE; dirty = 1; }
+                snprintf(line, sizeof line, "%d / %d", page + 1, (item_count+MENU_PAGE-1)/MENU_PAGE);
+                nk_label_colored(ctx, line, NK_TEXT_CENTERED,
+                                 native_theme ? nk_rgb(150, 150, 150) : ctx->style.text.color);
+                if (nk_button_label(ctx, "下一页")) { page = (page+1) % ((item_count+MENU_PAGE-1)/MENU_PAGE); menu_cursor = page * MENU_PAGE; dirty = 1; }
+                ctx->style.button = saved;
+            }
         } else if (count > 0) {
             int gi, win = 5, first, idx;
             /* 60px：面板 208px 高，标题/滤镜条/状态行/滚动条/按钮行/底部状态
@@ -1243,8 +1479,17 @@ static void draw(void) {
                  * the preview, so the marker is not proof the value is live.
                  * Nuklear reports a press once and flips *picked, so the old
                  * "&& idx != selected" guard made the highlighted row inert. */
-                if (nk_selectable_label(ctx, line, NK_TEXT_CENTERED, &picked))
-                    choose(idx);
+                {
+                    struct nk_style_selectable saved = ctx->style.selectable;
+                    ctx->style.selectable.normal_active = nk_style_item_color(nk_rgb(94,200,216));
+                    ctx->style.selectable.hover_active = nk_style_item_color(nk_rgb(94,200,216));
+                    ctx->style.selectable.pressed_active = nk_style_item_color(nk_rgb(140,225,235));
+                    ctx->style.selectable.text_normal_active = nk_rgb(12,22,25);
+                    ctx->style.selectable.text_hover_active = nk_rgb(12,22,25);
+                    ctx->style.selectable.text_pressed_active = nk_rgb(12,22,25);
+                    if (nk_selectable_label(ctx, line, NK_TEXT_CENTERED, &picked)) choose(idx);
+                    ctx->style.selectable = saved;
+                }
             }
             /* LUT mode has no PW components -- showing R0 G0 B0 would be noise,
              * and the 16px it costs is part of what pushes the button row out. */
@@ -1307,7 +1552,7 @@ static void draw(void) {
                  * 顶栏那个"关闭"是 X 窗口的退出，不要在这里重复放第三个。 */
                 nk_layout_row_dynamic(ctx, 26, 4);
                 if (nk_button_label(ctx, "‹ 上一个")) choose(selected-1);
-                if (nk_button_label(ctx, "保存并关闭") && !queue.close_requested) {
+                if (nk_button_label(ctx, "保留并关闭") && !queue.close_requested) {
                     queue.close_requested = 1;
                 }
                 if (nk_button_label(ctx, "还原原厂") && !queue.close_requested) {
@@ -1647,6 +1892,11 @@ int main(int argc, char **argv) {
         else if (i+1 < argc && !strcmp(argv[i], "--inputlog")) inputlog_path = argv[++i];
         else { fprintf(stderr, "Usage: nxui [--live|--dry-run] [--tab lut|pw] [--root dir] [--recipes file] [--lut-recipes file] [--menu gui_file] [--engine file] [--lut-engine file] [--snapshot ppm] [--lifetime-ms n] [--inputlog file]\n"); return 2; }
     }
+    /* 主题在 load_menu / resize_panel 之前定下来：面板高度与行高都按它算。 */
+    {
+        const char *th = getenv("NXUI_THEME");
+        native_theme = th && !strcmp(th, "native");
+    }
     /* 兼容旧调用（测试与老脚本）：`--lut --recipes X --engine Y` 里的这两个
      * 路径一直指的就是 LUT 层自己（那时只有一个层）。没单独给
      * --lut-recipes / --lut-engine 就沿用它们，否则 --lut 会变成
@@ -1773,13 +2023,29 @@ int main(int argc, char **argv) {
      * reason to redraw creates a self-sustaining busy loop on the camera. */
     XSetGraphicsExposures(display, xlib.surf->gc, False);
     ctx->style.window.padding = nk_vec2(12, 8); ctx->style.window.spacing = nk_vec2(8, 5);
-    ctx->style.window.background = nk_rgb(24, 29, 33);
-    ctx->style.window.fixed_background = nk_style_item_color(nk_rgb(24, 29, 33));
-    ctx->style.button.normal = nk_style_item_color(nk_rgb(45, 53, 59));
-    ctx->style.button.hover = ctx->style.button.normal;
-    ctx->style.button.active = nk_style_item_color(nk_rgb(88, 111, 79));
-    ctx->style.button.text_normal = nk_rgb(234, 239, 231);
-    ctx->style.button.rounding = 4;
+    if (native_theme) {
+        /* 原厂式深灰：背景比按钮更暗，按钮靠 1px 边框分层，而不是靠色相差；
+         * 圆角收到 2，强调色换成 NX 菜单的青色。 */
+        ctx->style.window.background = nk_rgb(18, 18, 18);
+        ctx->style.window.fixed_background = nk_style_item_color(nk_rgb(18, 18, 18));
+        ctx->style.button.normal = nk_style_item_color(nk_rgb(30, 30, 30));
+        ctx->style.button.hover = nk_style_item_color(nk_rgb(43, 43, 43));
+        ctx->style.button.active = nk_style_item_color(nk_rgb(48, 58, 60));
+        ctx->style.button.border_color = nk_rgb(54, 54, 54);
+        ctx->style.button.border = 1.0f;
+        ctx->style.button.text_normal = nk_rgb(232, 232, 232);
+        ctx->style.button.text_hover = nk_rgb(255, 255, 255);
+        ctx->style.button.text_active = nk_rgb(255, 255, 255);
+        ctx->style.button.rounding = 2;
+    } else {
+        ctx->style.window.background = nk_rgb(24, 29, 33);
+        ctx->style.window.fixed_background = nk_style_item_color(nk_rgb(24, 29, 33));
+        ctx->style.button.normal = nk_style_item_color(nk_rgb(45, 53, 59));
+        ctx->style.button.hover = ctx->style.button.normal;
+        ctx->style.button.active = nk_style_item_color(nk_rgb(88, 111, 79));
+        ctx->style.button.text_normal = nk_rgb(234, 239, 231);
+        ctx->style.button.rounding = 4;
+    }
     /* 滚动条不走 Nuklear 的 slider 皮肤：scrollbar_row() 自己画轨道与滑块，
      * 颜色直接写在调用处（轨道 45/53/59、已选段 88/111/79、滑块 203/233/153）。 */
     if (initial_menu && !load_menu(initial_menu)) return 6;
@@ -2045,14 +2311,18 @@ int main(int argc, char **argv) {
                 }
                 if (banner[0] && now > banner_until) { banner[0] = 0; dirty = 1; }
                 /* 多行对话框：整份文件读进来，关掉之前一直显示 */
-                if ((bf = fopen("/tmp/nxui-dialog", "r")) != NULL) {
+                char dialog_read[96];
+                snprintf(dialog_read, sizeof dialog_read, "/tmp/nxui-dialog.read.%ld", (long)getpid());
+                if (rename("/tmp/nxui-dialog", dialog_read) == 0) {
+                  if ((bf = fopen(dialog_read, "r")) != NULL) {
                     size_t got = fread(dialog, 1, sizeof dialog - 1, bf);
                     dialog[got] = 0;
                     /* 去掉首尾空行：脚本用 heredoc 写，末尾常带换行 */
                     while (got && (dialog[got - 1] == '\n' || dialog[got - 1] == '\r')) dialog[--got] = 0;
                     if (got) { dialog_on = 1; dirty = 1; fprintf(stderr, "DIALOG %u bytes\n", (unsigned)got); }
                     fclose(bf);
-                    unlink("/tmp/nxui-dialog");
+                  }
+                    unlink(dialog_read);
                 }
             }
         }

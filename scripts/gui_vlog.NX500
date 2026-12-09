@@ -14,10 +14,10 @@
 # ★ 标签长度铁律：mod_gui 2 列网格，控制在 6 个全角字符内。
 #=====================================================================
 
-button|V-Log 开关|vlog.sh toggle
-button|回 原 厂|vlog.sh off
+button|切换 V-Log|vlog.sh toggle
+button|恢复曲线|vlog.sh off
 button|曲线状态|vlog.sh status
 
-button|放行检查|vlog.sh gate
-button|返回|@/opt/usr/nx-ks/gui_evwifi.NX500
+button|兼容检查|vlog.sh gate
+button|返回|@/opt/usr/nx-ks/gui_video.NX500
 button|取消|/opt/usr/nx-ks/gui_exit.sh

@@ -101,7 +101,13 @@ if [ "$MODE" = --ui ]; then
     else
         [ "$NX_LANG" = en ] && MSG="ssh not running · see /tmp/db.log" || MSG="ssh 未启动 · 看 /tmp/db.log"
     fi
-    if [ -x "$D/popup_timeout" ]; then
+    if [ -x "$D/nxdialog.sh" ]; then
+        if listening; then
+            "$D/nxdialog.sh" "SSH · $ST" "IP: $IP" "ssh root@$IP" "端口 22 · 公钥或空密码"
+        else
+            "$D/nxdialog.sh" "SSH · $ST" "IP: $IP" "$MSG"
+        fi
+    elif [ -x "$D/popup_timeout" ]; then
         "$D/popup_timeout" "$MSG" 5 >/dev/null 2>&1 &
     fi
     echo "SSH $ST ip=$IP"

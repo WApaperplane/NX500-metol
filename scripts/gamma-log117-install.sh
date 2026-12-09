@@ -1,11 +1,34 @@
 #!/bin/sh
 # Install only the pinned Log117 closure. Does not activate gamma or rebuild fast start.
 set -eu
-SRC=${GAMMA_SRC:-/mnt/mmc/metol-extensions/log117}
 DST=${GAMMA_DST:-/opt/usr/nx-ks/gamma}
 VERSION=${GAMMA_VERSION_FILE:-/etc/version.info}
 RUN=${GAMMA_RUN:-/tmp/nx-lut-lite}
-PIN=a30ad550a68653d475aee8201e20dfbd16fd91802f2f5a41ea2e49c60fdcbf6f
+# ---- 固件变体（2026-12-09）-------------------------------------------------
+# Reframe 把 /usr/apps/.../di-camera-app 重编（.text 81 处 / 2499 字节原生菜单钩子），
+# gamma 三件套第一跳硬校验原厂 app 指纹（fingerprint(app,4773516,0x24e04871)）会全部失败，
+# V-Log 报 CAMERA_IDENTITY_UNAVAILABLE。两个变体的差异只在 3 个二进制 + 3 个脚本的 SHA 链，
+# 其余逐字节相同；指纹常量换成 Reframe app 的 0xeae0725a。
+detect_variant() {
+    if [ -f /usr/lib/libnx500_native_features.so ] || [ -f /opt/usr/.nx500-pw-lut ]; then
+        echo reframe
+    else
+        echo factory
+    fi
+}
+VARIANT=${GAMMA_VARIANT:-$(detect_variant)}
+case "$VARIANT" in
+factory) DEF_SRC=/mnt/mmc/metol-extensions/log117
+         PIN=a30ad550a68653d475aee8201e20dfbd16fd91802f2f5a41ea2e49c60fdcbf6f ;;
+reframe) DEF_SRC=/mnt/mmc/metol-extensions/log117-reframe
+         PIN=7dd371e9651def91fc6c7d7f88fee826b6d8fa70bd3f3878e9282db0888b4350 ;;
+*) fail USAGE_BAD_VARIANT ;;
+esac
+SRC=${GAMMA_SRC:-$DEF_SRC}
+if [ -z "${GAMMA_SRC:-}" ]; then
+    case "$SRC" in *log117-reframe*) src_variant=reframe ;; *) src_variant=factory ;; esac
+    [ "$src_variant" = "$VARIANT" ] || fail VARIANT_MISMATCH
+fi
 fail() { printf 'RESULT=%s\n' "$1"; exit 1; }
 hash() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"
@@ -62,4 +85,4 @@ if ! mv "$stage" "$DST"; then
     fail PUBLISH_FAILED
 fi
 sync
-printf 'RESULT=INSTALLED\nPROFILE=log117\nACTIVATED=false\nBACKUP=%s\n' "$backup"
+printf 'RESULT=INSTALLED\nPROFILE=log117\nVARIANT=%s\nACTIVATED=false\nBACKUP=%s\n' "$VARIANT" "$backup"

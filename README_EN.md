@@ -9,9 +9,19 @@ An enhancement mod for the **Samsung NX500 / NX1** (Tizen / DRIMe5), built on th
 
 > 中文版见 [README.md](README.md)
 
-**Latest 1.15.6** (2026-11-16) — bilingual release: every version ships two packages,
-`Metol-<ver>.zip` (Chinese) and `Metol-<ver>-EN.zip` (English menus / English NXUI panel / English
-README), with release notes in both languages.
+**Latest 1.15.11** — bilingual × two firmware variants, four packages per release:
+
+| Package | Target firmware | Notes |
+|---|---|---|
+| `Metol-1.15.11.zip` | **stock 1.12** (unmodified app / p7) | Chinese |
+| `Metol-1.15.11-EN.zip` | stock 1.12 | English menus / NXUI panel / README |
+| `Metol-1.15.11-reframe.zip` | **Reframe V1.53+ flashed** | Chinese, gamma closure rebuilt for the Reframe app fingerprint |
+| `Metol-1.15.11-reframe-EN.zip` | Reframe V1.53+ | English |
+
+**How to tell**: if `/usr/lib/libnx500_native_features.so` exists, the camera runs Reframe — use the
+`-reframe` package; otherwise use the stock package. `gamma-log117-install.sh` auto-detects and
+rejects the wrong one (`VARIANT_MISMATCH`). A wrong choice cannot brick the camera: closure install
+failures are ignored by `install.sh` (`|| true`, log at `/tmp/nx-ks-gamma.log`).
 
 ---
 
