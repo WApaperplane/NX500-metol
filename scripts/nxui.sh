@@ -46,11 +46,20 @@ esac
 read NXUI_LAUNCH_UPTIME nxui_unused < /proc/uptime
 export NXUI_LAUNCH_UPTIME
 
+CR=$(printf '\r')
 is_nx500() {
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$CR"}
         [ "$line" = NX500 ] && return 0
     done < /etc/version.info 2>/dev/null
     return 1
+}
+model_name() {
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$CR"}
+        case "$line" in NX*) printf '%s' "$line"; return 0 ;; esac
+    done < /etc/version.info 2>/dev/null
+    printf 'UNKNOWN'
 }
 # ★ 2026-11-20：三个新入口
 #   nxui.sh switch <mode>  从菜单里切到另一个面板（先让旧面板退净再起新的）
@@ -116,7 +125,7 @@ case "$MODE" in
     exit $? ;;
   diag)
     echo "bin      : $([ -x "$BIN" ] && echo OK || echo "MISSING $BIN")"
-    echo "model    : $(is_nx500 && echo NX500 || echo "OTHER ($($BB head -1 /etc/version.info 2>/dev/null))")"
+    echo "model    : $(is_nx500 && echo NX500 || echo "OTHER ($(model_name))")"
     echo "disabled : $([ -f "$D/nxui/disabled" ] && echo yes || echo no)"
     echo "enabled  : $([ -f "$D/nxui/enabled" ] && echo 'yes (legacy flag, ignored)' || echo no)"
     echo "available: $( [ -x "$BIN" ] && [ ! -f "$D/nxui/disabled" ] && is_nx500 && echo yes || echo no )"
@@ -156,6 +165,11 @@ if [ "$MODE" != lut ] && [ -z "$PAGE" ]; then
         [ -r "$D/nxstore.sh" ] || exit 1
         . "$D/nxstore.sh"
         nx_recover "$LAB/recipes.json" || exit 1
+    fi
+    # 换新卡后 /mnt/mmc/filmlab/recipes.json 可能不存在：从内置只读种子补齐，
+    # 避免双击 EV 主菜单因缺少 FilmLab 配方而直接退出回落老菜单。
+    if [ ! -f "$LAB/recipes.json" ] && [ -s "$D/filmlab/recipes.json" ]; then
+        cp "$D/filmlab/recipes.json" "$LAB/recipes.json" 2>/dev/null || :
     fi
     SIG=$($BB cksum "$LAB/recipes.json") || exit 1
     OLD_SIG=
@@ -203,34 +217,39 @@ if [ "$LU_SOURCE" != "$LOOKS" ]; then
     rm -f "$LU.rec" "$LU.stamp" /tmp/nxui-look-vlog.rec /tmp/nxui-look-vlog.stamp
 fi
 if [ ! -s "$LU.rec" ] || [ "$LOOKS" -nt "$LU.stamp" ] || [ "$LUT_ORDER" -nt "$LU.stamp" ]; then
-    if sh "$D/lut.sh" list > "$LU.names" 2>/dev/null; then
+    if sh "$D/lut.sh" list > "$LU.names.$$" 2>/dev/null; then
         # 9 字段配方格式：key|label|7 个占位值（LUT 不使用 PW 分量）。
         # Done with shell builtins: the old awk cost another process.
-        : > "$LU.rec"
+        : > "$LU.rec.$$"
         while IFS= read -r name; do
             [ -n "$name" ] || continue
-            printf '%s|%s|0|0|0|0|0|0|0\n' "$name" "$name" >> "$LU.rec"
-        done < "$LU.names"
+            printf '%s|%s|0|0|0|0|0|0|0\n' "$name" "$name" >> "$LU.rec.$$"
+        done < "$LU.names.$$"
+        rm -f "$LU.names.$$"
+        mv -f "$LU.rec.$$" "$LU.rec"
         : > "$LU.stamp"
         printf '%s\n' "$LOOKS" > "$LU.source"
     else
+        rm -f "$LU.names.$$"
         echo 'nxui.sh: lut.sh list 失败，LUT 层将为空' >&2
     fi
 fi
 # vlog 域：同一层的第二张清单（/mnt/mmc/looks/_vlog，对数域输入的表）。
 # 它不是第三个页签 —— 面板里「再点一次 LUT 页签」换到这份清单。
-# 判据只看目录 mtime：_vlog 不进 order 文件，没有增删排序的额外信号；
-# 目录不存在时 -nt 恒假，也不多花一次 stat。
+# 判据用 stamp 存在性而非 `-s $LUV.rec`：空目录时 .rec 为 0 字节，用 -s 会导致每次开面板都反复 fork lut.sh。
 LUV=/tmp/nxui-look-vlog
-if [ ! -s "$LUV.rec" ] || [ "$LOOKS/_vlog" -nt "$LUV.stamp" ]; then
-    if sh "$D/lut.sh" list --vlog > "$LUV.names" 2>/dev/null; then
-        : > "$LUV.rec"
+if [ ! -f "$LUV.stamp" ] || [ "$LOOKS/_vlog" -nt "$LUV.stamp" ]; then
+    if sh "$D/lut.sh" list --vlog > "$LUV.names.$$" 2>/dev/null; then
+        : > "$LUV.rec.$$"
         while IFS= read -r name; do
             [ -n "$name" ] || continue
-            printf '%s|%s|0|0|0|0|0|0|0\n' "$name" "$name" >> "$LUV.rec"
-        done < "$LUV.names"
+            printf '%s|%s|0|0|0|0|0|0|0\n' "$name" "$name" >> "$LUV.rec.$$"
+        done < "$LUV.names.$$"
+        rm -f "$LUV.names.$$"
+        mv -f "$LUV.rec.$$" "$LUV.rec"
         : > "$LUV.stamp"
     else
+        rm -f "$LUV.names.$$"
         echo 'nxui.sh: lut.sh list --vlog 失败，V-Log 域将为空' >&2
     fi
 fi

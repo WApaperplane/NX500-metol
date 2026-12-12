@@ -29,9 +29,20 @@ NX_LANG=$($BB head -1 "$D/nxui/lang" 2>/dev/null | $BB tr -d ' \r\n')
 
 ip_addr() {
     $BB ip addr ls 2>/dev/null | $BB awk '
-        /inet/ && /mlan0/ {
+        /inet / && /(mlan0|uap0|lan0)/ {
             for (i = 1; i <= NF; i++)
-                if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\//) { sub(/\/.*/, "", $i); print $i; exit }
+                if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\//) {
+                    ip = $i; sub(/\/.*/, "", ip)
+                    if ($0 ~ /mlan0/) { m = ip }
+                    else if ($0 ~ /uap0/ && u == "") { u = ip }
+                    else if (l == "") { l = ip }
+                    break
+                }
+        }
+        END {
+            if (m != "") print m
+            else if (u != "") print u
+            else if (l != "") print l
         }'
 }
 
@@ -42,9 +53,10 @@ listening() {
 
 start_ssh() {
     listening && return 0
-    [ -x "$DB/dropbear" ] || return 1
-    # SD 卡 FAT 挂载会丢可执行位，cp -ar 之后是 0644 ⇒ 每次启动前补位
+    [ -f "$DB/dropbear" ] || return 1
+    # SD 卡 FAT 挂载会丢可执行位，cp -ar 之后是 0644 ⇒ 必须先补位再判 -x
     chmod +x "$DB/dropbear" "$DB/dropbearkey" "$DB/sftp-server" "$DB/run.sh" 2>/dev/null
+    [ -x "$DB/dropbear" ] || return 1
     [ -f "$DB/dropbear_ed25519_host_key" ] || \
         "$DB/dropbearkey" -t ed25519 -f "$DB/dropbear_ed25519_host_key" >/dev/null 2>&1
     if [ -f "$DB/authorized_keys" ]; then
@@ -53,7 +65,12 @@ start_ssh() {
         chmod 700 /root/.ssh 2>/dev/null
         chmod 600 /root/.ssh/authorized_keys 2>/dev/null
     fi
-    $BB setsid "$DB/run.sh" -F -B -p 22 \
+    DB_AUTH="-B"
+    if [ -f "$DB/pubkey_only" ] && [ -s "$DB/authorized_keys" ]; then
+        DB_AUTH="-s -g"
+    fi
+    # shellcheck disable=SC2086
+    $BB setsid "$DB/run.sh" -F $DB_AUTH -p 22 \
         -r "$DB/dropbear_ed25519_host_key" >>/tmp/db.log 2>&1 </dev/null &
     i=0
     while [ "$i" -lt 20 ]; do
@@ -103,7 +120,11 @@ if [ "$MODE" = --ui ]; then
     fi
     if [ -x "$D/nxdialog.sh" ]; then
         if listening; then
-            "$D/nxdialog.sh" "SSH · $ST" "IP: $IP" "ssh root@$IP" "端口 22 · 公钥或空密码"
+            if [ "$NX_LANG" = en ]; then
+                "$D/nxdialog.sh" "SSH · $ST" "IP: $IP" "ssh root@$IP" "Port 22 · key or blank pass"
+            else
+                "$D/nxdialog.sh" "SSH · $ST" "IP: $IP" "ssh root@$IP" "端口 22 · 公钥或空密码"
+            fi
         else
             "$D/nxdialog.sh" "SSH · $ST" "IP: $IP" "$MSG"
         fi

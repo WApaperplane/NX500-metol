@@ -123,8 +123,17 @@ out:
 }
 
 static unsigned fingerprint(volatile const unsigned char *p) {
+    /* Read uncached O_SYNC RAM as 32-bit words (4x fewer bus reads) while
+     * preserving the exact byte-order FNV-1a digest. 19712 is 4-byte aligned. */
+    volatile const unsigned *w=(volatile const unsigned *)p;
     unsigned i,h=2166136261u;
-    for(i=0;i<19712;i++)h=(h^p[i])*16777619u;
+    for(i=0;i<19712/4;i++) {
+        unsigned v=w[i];
+        h=(h^(v&0xffu))*16777619u;
+        h=(h^((v>>8)&0xffu))*16777619u;
+        h=(h^((v>>16)&0xffu))*16777619u;
+        h=(h^((v>>24)&0xffu))*16777619u;
+    }
     return h;
 }
 /* A writable MP4 descriptor in the camera process is the recording signal.
@@ -183,7 +192,7 @@ static int watch_main(int argc,char **argv) {
     prior_hash=loaded_hash=fingerprint(pool+0xf00);begin=now_ms();
     printf("READY pid=%d duration=%d slot=%08x hash=%08x\n",pid,seconds,addr,prior_hash);fflush(stdout);
     while(!stopping && (!seconds || now_ms()-begin<seconds*1000.0)) {
-        unsigned hash=fingerprint(pool+0xf00),on=reg[0],cfg=reg[1],source=reg[3];
+        unsigned hash=prior_hash,on=reg[0],cfg=reg[1],source=reg[3];
         int stable=on==old_on && cfg==old_cfg && source==old_source;
         int rec=recording(pid,file,sizeof(file));
         int fresh=rec>0 && (!was || strcmp(file,previous));
@@ -192,6 +201,7 @@ static int watch_main(int argc,char **argv) {
         if(fresh){pending=1;settle_until=now_ms()+400;printf("RECORD_START %s\n",file);snprintf(previous,sizeof(previous),"%s",file);}
         if(was && !rec)printf("RECORD_STOP %s\n",previous);
         if(!rec)pending=0;
+        if(rec>0)hash=fingerprint(pool+0xf00);
         if(rec && stable && now_ms()>=settle_until && hash==prior_hash &&
            (pending || hash!=loaded_hash || reg[3]!=addr || !(reg[0]&1)) &&
            now_ms()-last_load>=500) {

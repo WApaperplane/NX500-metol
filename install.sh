@@ -52,15 +52,27 @@ chmod +x "$POPUP" 2>/dev/null
 [ -r /mnt/mmc/scripts/payload-sync.sh ] || { echo 'ERR missing payload-sync.sh'; exit 1; }
 sync_payload() {
     /bin/sh /mnt/mmc/scripts/payload-sync.sh "$1" "$2" || {
+        mkdir -p /mnt/mmc/nx-ks 2>/dev/null
+        echo "$(date 2>/dev/null) ERR payload sync failed: $1 -> $2" >> /mnt/mmc/nx-ks/install.log 2>/dev/null
         echo 'ERR payload sync failed; installation incomplete'
+        [ -x "$POPUP" ] && "$POPUP" " [ 错误: 同步失败 ] " 4
         exit 1
     }
 }
 if [ ! -x /usr/sbin/bluetoothd.orig ]; then
     # ================= 全量安装(仅首次装机) =================
     "$POPUP" " [  正在安装...  ] " 4 &
-    mount -o remount,rw /
-    mv /usr/sbin/bluetoothd /usr/sbin/bluetoothd.orig
+    mount -o remount,rw / || {
+        mkdir -p /mnt/mmc/nx-ks 2>/dev/null
+        echo "$(date 2>/dev/null) ERR remount rw / failed" >> /mnt/mmc/nx-ks/install.log 2>/dev/null
+        [ -x "$POPUP" ] && "$POPUP" " [ 错误: 根分区挂载失败 ] " 4
+        exit 1
+    }
+    mv /usr/sbin/bluetoothd /usr/sbin/bluetoothd.orig || {
+        mount -o remount,ro / 2>/dev/null
+        [ -x "$POPUP" ] && "$POPUP" " [ 错误: 备份蓝牙失败 ] " 4
+        exit 1
+    }
     cat >/usr/sbin/bluetoothd << EOF
 #!/bin/bash
 if [ -x /opt/usr/nx-ks/init.sh ]; then
@@ -129,7 +141,7 @@ fi
 #   keyscan / mod_gui / popup_timeout / capdtm / thumb-cgi / push-cgi ...
 #   这些才是装机后真正要跑的东西。漏 chmod => "装完了但没反应"。
 #   现改为对 /opt/usr/nx-ks 下所有普通文件补位(chmod +x 对普通文件无害)。
-for _f in /opt/usr/nx-ks/* /opt/usr/nx-ks/nx-rc/* /opt/usr/nx-ks/nx-rc/thumb/* /opt/usr/nx-ks/dicam/* /opt/usr/nx-ks/nxui/* /opt/usr/nx-ks/lut/* \
+for _f in /opt/usr/nx-ks/* /opt/usr/nx-ks/dropbear/* /opt/usr/nx-ks/nx-rc/* /opt/usr/nx-ks/nx-rc/thumb/* /opt/usr/nx-ks/dicam/* /opt/usr/nx-ks/nxui/* /opt/usr/nx-ks/lut/* \
           /opt/usr/nx-ks/nx-rc/wifi/* /opt/usr/nx-ks/nx-rc/wifi/bin/* /opt/usr/nx-ks/nx-rc/video/* /opt/usr/nx-ks/nx-rc/video/bin/*; do
     [ -f "$_f" ] && chmod +x "$_f" 2>/dev/null
 done
@@ -161,7 +173,7 @@ fi
 #     备份到 gamma-before-log117-<时间戳>-<pid>，运行时 state/ 保留。
 #   ★ 幂等：已装同版返回 ALREADY_INSTALLED。失败只记日志，绝不中断主模块安装。
 if /bin/grep -q '^NX500$' /etc/version.info && [ -x /opt/usr/nx-ks/gamma-log117-install.sh ] \
-   && [ -d /mnt/mmc/metol-extensions/log117 ]; then
+   && { [ -d /mnt/mmc/metol-extensions/log117 ] || [ -d /mnt/mmc/metol-extensions/log117-reframe ]; }; then
     /bin/sh /opt/usr/nx-ks/gamma-log117-install.sh install >>/tmp/nx-ks-gamma.log 2>&1 || true
 fi
 

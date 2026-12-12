@@ -16,6 +16,7 @@
 ST=/usr/bin/st
 BASE=/opt/usr/nx-ks/nx-rc/capdtm
 CONF=$BASE/capdtm.conf
+TOKEN_FILE=/opt/usr/nx-ks/nx-rc/.api-token
 
 echo "Content-Type: application/json; charset=utf-8"
 echo "Access-Control-Allow-Origin: *"
@@ -28,12 +29,13 @@ json_str() {
 }
 
 # ---- 解析 QUERY_STRING:name=value&... ----
-QS=$QUERY_STRING
+QS=${QUERY_STRING:-}
 [ -z "$QS" ] && QS="action=list"
 ACTION=""
 PNAME=""
 PVAL=""
-IFS='&'
+ARG_TOKEN=""
+OLD_IFS=$IFS; IFS='&'; set -f
 for pair in $QS; do
     key=${pair%%=*}
     val=${pair#*=}
@@ -41,9 +43,11 @@ for pair in $QS; do
         action) ACTION=$val ;;
         name)   PNAME=$val ;;
         value)  PVAL=$val ;;
+        token)  ARG_TOKEN=$val ;;
     esac
 done
-unset IFS
+set +f
+IFS=$OLD_IFS
 
 # ---- 查找参数配置行:name|label|name=hex,name=hex ----
 find_conf() {
@@ -62,17 +66,17 @@ find_conf() {
 # ---- 从取值列表 "name=hex,name=hex" 中查 value 对应的 hex ----
 find_hex() {
     # $1 = 取值列表, $2 = 目标名称
-    IFS=','
+    _old_ifs=$IFS; IFS=','; set -f
     for kv in $1; do
         n=${kv%%=*}
         h=${kv#*=}
         if [ "$n" = "$2" ]; then
-            unset IFS
+            set +f; IFS=$_old_ifs
             echo "$h"
             return 0
         fi
     done
-    unset IFS
+    set +f; IFS=$_old_ifs
     return 1
 }
 
@@ -89,31 +93,56 @@ case "$ACTION" in
             [ -z "$val" ] && val=""
             if [ $first -eq 0 ]; then printf ','; fi
             first=0
-            printf '"%s":"%s"' "$cname" "$val"
+            printf '"%s":"%s"' "$(json_str "$cname")" "$(json_str "$val")"
         done < "$CONF"
         printf '}}'
         echo
         ;;
     set)
+        if [ -s "$TOKEN_FILE" ]; then
+            WANT_TOKEN=$(head -1 "$TOKEN_FILE" 2>/dev/null | tr -d '\r\n')
+            GOT_TOKEN=${HTTP_X_METOL_TOKEN:-$ARG_TOKEN}
+            if [ -n "$WANT_TOKEN" ] && [ "$GOT_TOKEN" != "$WANT_TOKEN" ]; then
+                echo '{"ok":false,"error":"unauthorized"}'
+                exit 0
+            fi
+        fi
         if [ -z "$PNAME" ] || [ -z "$PVAL" ]; then
             echo '{"ok":false,"error":"name and value required"}'
             exit 0
         fi
+        SAFE_NAME=$(json_str "$PNAME")
+        SAFE_VAL=$(json_str "$PVAL")
         conf=$(find_conf "$PNAME")
         if [ -z "$conf" ]; then
-            echo "{\"ok\":false,\"error\":\"unknown param: $PNAME\"}"
+            echo "{\"ok\":false,\"error\":\"unknown param: $SAFE_NAME\"}"
             exit 0
         fi
         clabel=${conf%%|*}
         cvals=${conf#*|}
         hex=$(find_hex "$cvals" "$PVAL")
         if [ -n "$hex" ]; then
-            $ST cap capdtm setusr "$PNAME" "$hex" >/dev/null 2>&1
+            if ! $ST cap capdtm setusr "$PNAME" "$hex" >/dev/null 2>&1; then
+                echo "{\"ok\":false,\"error\":\"setusr failed\",\"name\":\"$SAFE_NAME\",\"value\":\"$SAFE_VAL\"}"
+                exit 0
+            fi
         else
-            # 未配置 hex 时直接透传名称(部分固件版本支持)
-            $ST cap capdtm setusr "$PNAME" "$PVAL" >/dev/null 2>&1
+            # 仅允许安全标识符字符，防止异常参数传入 st 命令
+            case "$PVAL" in
+                *[!a-zA-Z0-9_.-]*)
+                    echo "{\"ok\":false,\"error\":\"invalid value: $SAFE_VAL\"}"
+                    exit 0 ;;
+            esac
+            if [ -n "$cvals" ]; then
+                echo "{\"ok\":false,\"error\":\"value not in allowlist: $SAFE_VAL\"}"
+                exit 0
+            fi
+            if ! $ST cap capdtm setusr "$PNAME" "$PVAL" >/dev/null 2>&1; then
+                echo "{\"ok\":false,\"error\":\"setusr failed\",\"name\":\"$SAFE_NAME\",\"value\":\"$SAFE_VAL\"}"
+                exit 0
+            fi
         fi
-        echo "{\"ok\":true,\"name\":\"$PNAME\",\"value\":\"$PVAL\"}"
+        echo "{\"ok\":true,\"name\":\"$SAFE_NAME\",\"value\":\"$SAFE_VAL\"}"
         ;;
     *)
         echo '{"ok":false,"error":"unknown action"}'

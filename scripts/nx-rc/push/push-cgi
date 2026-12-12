@@ -22,6 +22,11 @@
 
 ROOT=/opt/usr/nx-ks
 PREFIX=nx-rc/web_root/
+TOKEN_FILE=$ROOT/nx-rc/.api-token
+
+json_str() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
 
 resp() {
     echo "Content-Type: application/json; charset=utf-8"
@@ -32,12 +37,12 @@ resp() {
     exit 0
 }
 
-# ---- 解析 QUERY_STRING: path=...&action=... ----
+# ---- 解析 QUERY_STRING: path=...&action=...&token=... ----
 ARG_PATH=""
 ACTION=""
-QS=$QUERY_STRING
-[ -z "$QS" ] && QS=""
-IFS='&'
+ARG_TOKEN=""
+QS=${QUERY_STRING:-}
+OLD_IFS=$IFS; IFS='&'; set -f
 for pair in $QS; do
     [ -z "$pair" ] && continue
     key=${pair%%=*}
@@ -45,9 +50,20 @@ for pair in $QS; do
     case "$key" in
         path)   ARG_PATH=$val ;;
         action) ACTION=$val ;;
+        token)  ARG_TOKEN=$val ;;
     esac
 done
-unset IFS
+set +f
+IFS=$OLD_IFS
+
+# 可选鉴权：配置了 .api-token 时，所有写入/重启请求必须携带匹配 token
+if [ "$ACTION" != "ping" ] && [ -s "$TOKEN_FILE" ]; then
+    WANT_TOKEN=$(head -1 "$TOKEN_FILE" 2>/dev/null | tr -d '\r\n')
+    GOT_TOKEN=${HTTP_X_METOL_TOKEN:-$ARG_TOKEN}
+    if [ -n "$WANT_TOKEN" ] && [ "$GOT_TOKEN" != "$WANT_TOKEN" ]; then
+        resp '{"ok":false,"error":"unauthorized"}'
+    fi
+fi
 
 # ---- action=ping: 在线探测(不产生副作用) ----
 if [ "$ACTION" = "ping" ]; then
@@ -63,13 +79,22 @@ if [ "$ACTION" = "apply" ]; then
     resp '{"ok":true,"action":"apply"}'
 fi
 
+# 文件上传只接受 POST，防止跨站 GET 误触
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+    resp '{"ok":false,"error":"method not allowed (POST required)"}'
+fi
+
 # ---- path 白名单校验 ----
+SAFE_PATH=$(json_str "$ARG_PATH")
 case "$ARG_PATH" in
     "$PREFIX"*) ;;
-    *) resp "{\"ok\":false,\"error\":\"forbidden path: $ARG_PATH\"}" ;;
+    *) resp "{\"ok\":false,\"error\":\"forbidden path: $SAFE_PATH\"}" ;;
 esac
 case "$ARG_PATH" in
     *".."*|*"//"*) resp '{"ok":false,"error":"forbidden path"}' ;;
+esac
+case "$ARG_PATH" in
+    *[!a-zA-Z0-9_./-]*) resp '{"ok":false,"error":"forbidden path"}' ;;
 esac
 
 TARGET="$ROOT/$ARG_PATH"
@@ -78,7 +103,7 @@ mkdir -p "$TDIR" 2>/dev/null || resp '{"ok":false,"error":"mkdir failed"}'
 
 # ---- 接收 body(原样写盘, 原子替换) ----
 TMP="$TARGET.part.$$"
-if [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null; then
+if [ -n "${CONTENT_LENGTH:-}" ] && [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null; then
     head -c "$CONTENT_LENGTH" > "$TMP" 2>/dev/null
 else
     cat > "$TMP" 2>/dev/null
@@ -88,7 +113,8 @@ if [ -s "$TMP" ]; then
     chmod 644 "$TMP"
     mv -f "$TMP" "$TARGET"
     sync
-    resp "{\"ok\":true,\"path\":\"$ARG_PATH\",\"bytes\":$(wc -c < "$TARGET")}"
+    BYTES=$(wc -c < "$TARGET" | tr -d ' ')
+    resp "{\"ok\":true,\"path\":\"$SAFE_PATH\",\"bytes\":${BYTES:-0}}"
 else
     rm -f "$TMP"
     resp '{"ok":false,"error":"empty body"}'

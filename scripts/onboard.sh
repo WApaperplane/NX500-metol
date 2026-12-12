@@ -53,8 +53,11 @@ ssh_listening() {
 SSH_OK=0
 if [ -x "$DIR/ssh_hint.sh" ]; then
 	sh "$DIR/ssh_hint.sh" --start >>"$LOG" 2>&1 && SSH_OK=1
-elif [ -x "$DIR/dropbear/dropbear" ]; then
-	chmod +x "$DIR/dropbear/dropbear" "$DIR/dropbear/run.sh" 2>/dev/null
+elif [ -f "$DIR/dropbear/dropbear" ]; then
+	chmod +x "$DIR/dropbear/dropbear" "$DIR/dropbear/dropbearkey" "$DIR/dropbear/sftp-server" "$DIR/dropbear/run.sh" 2>/dev/null
+	if [ ! -f "$DIR/dropbear/dropbear_ed25519_host_key" ]; then
+		"$DIR/dropbear/dropbearkey" -t ed25519 -f "$DIR/dropbear/dropbear_ed25519_host_key" >/dev/null 2>&1
+	fi
 	"$BB" setsid "$DIR/dropbear/run.sh" -F -B -p 22 \
 		-r "$DIR/dropbear/dropbear_ed25519_host_key" >>/tmp/db.log 2>&1 </dev/null &
 	sleep 2

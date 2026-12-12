@@ -295,7 +295,8 @@ order_sync() {
 # order 里的星标条目数（收藏是「前排」而不是另一个筛选维度）
 order_fav_count() {
     [ -f "$ORD" ] || { echo 0; return 0; }
-    $BB grep -c '^\*' "$ORD" 2>/dev/null || echo 0
+    _fc=$($BB grep -c '^\*' "$ORD" 2>/dev/null) || :
+    echo "${_fc:-0}"
 }
 
 # Camera BusyBox 1.20.2 grep -x fails on exact lines; compare literal keys.
@@ -374,6 +375,14 @@ kick_current() {
 }
 
 # ---------- 写槽 + 改三张登记表（apply 与 mix 共用） ----------
+_video_watcher_alive() {
+    [ -x "$D/lut_video.sh" ] || return 0
+    [ -s /tmp/metol-lut-video/pid ] || return 1
+    IFS= read -r _vp < /tmp/metol-lut-video/pid 2>/dev/null || return 1
+    case "$_vp" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$_vp/cmdline" ] && kill -0 "$_vp" 2>/dev/null
+}
+
 commit_table() {
     if [ -f /usr/lib/libnx500_native_features.so ]; then
         [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || die "Reframe LUT compatibility check failed"
@@ -386,6 +395,23 @@ commit_table() {
     plog "apply start $label"
     $BB mkdir -p "$ST" "$PD"
     tm "plog"
+
+    # ★ 热切快路径：同一会话中登记表（View4/Still6/BV12/lutptr）与录像监视器已就绪，
+    #   连续换表只需写 A18 槽 + 秒切 DMA，跳过 4 张登记表重写、prefman 与 lut_video.sh。
+    #   置 LUT_FULL_COMMIT=1 可强制走全量路径。
+    if [ "${LUT_FULL_COMMIT:-0}" != 1 ] && [ -f "$ST/ready" ] && [ -f "$ST/current" ] \
+       && [ -f "$ST/retargeted" ] && _video_watcher_alive; then
+        "$SLOTW" write "$SLOT" "$table" > "$ST/write.log" 2>&1 \
+            || { cat "$ST/write.log"; die "slot write failed"; }
+        $BB grep -q 'READBACK ok' "$ST/write.log" || { cat "$ST/write.log"; die "slot write not verified"; }
+        tm "slotwrite"
+        printf '%s\n' "$label" > "$ST/current"
+        kick_slot "$SLOT"
+        tm "kick"
+        echo "OK applied $label"
+        plog "apply $label"
+        return 0
+    fi
 
     # 关屏幕色彩（理由见 oled_save 注释）。放在写槽之前，保证生效那一刻起 ISP
     # 只受 LUT 一层影响。
@@ -458,6 +484,7 @@ commit_table() {
             die "LUT applied, but video auto-load could not start"
         }
     fi
+    : > "$ST/retargeted"
     tm "video"
     echo "OK applied $label"
     plog "apply $label"
@@ -732,6 +759,7 @@ blend)
     $BB mkdir -p "$ST" "$PD"
     # 中间表放 /tmp（内存）：这是两次连续运算的临时产物，不该落到 exFAT 上。
     mid=/tmp/.lutblend.$$
+    trap '$BB rm -f "$mid"' HUP INT TERM
     "$MIX" "$ta" "$tb" $((ar * 10)) "$mid" > "$ST/blend.log" 2>&1 \
         || { cat "$ST/blend.log"; $BB rm -f "$mid"; die "blend step1 (mix) failed"; }
     $BB grep -q '=== done ===' "$ST/blend.log" \
@@ -741,6 +769,7 @@ blend)
     $BB grep -q '=== done ===' "$ST/blend.log" \
         || { cat "$ST/blend.log"; $BB rm -f "$mid"; die "blend step2 not confirmed"; }
     $BB rm -f "$mid"
+    trap - HUP INT TERM
     commit_table "blend:${a}+${b} r=${ar}% s=${bs}%($base_label)" "$ST/mix.bin"
     ;;
 
@@ -771,6 +800,7 @@ begin)
     "$SLOTW" read "$SLOT" "$ST/a18_orig.bin" > "$ST/begin.log" 2>&1 \
         || { cat "$ST/begin.log"; die "slot backup failed"; }
     $BB grep -q 'SLOT dumped' "$ST/begin.log" || { cat "$ST/begin.log"; die "slot backup not confirmed"; }
+    $BB rm -f "$ST/retargeted"
     : > "$ST/ready"
     echo "OK backup written to $ST/a18_orig.bin"
     ;;
@@ -782,8 +812,9 @@ verify)
     [ -d "$LAB" ] || die "no $LAB"
     [ -f "$LAB/MANIFEST.txt" ] || die "no $LAB/MANIFEST.txt（这个包缺定档清单）"
     $BB mkdir -p "$ST" "$PD" || die "cannot create $ST"
-    seen=$ST/.verify-seen
-    lf=$ST/.manifest.lf
+    seen=$ST/.verify-seen.$$
+    lf=$ST/.manifest.lf.$$
+    trap '$BB rm -f "$seen" "$lf"' EXIT HUP INT TERM
     # 去 CR：Windows 上编辑过的 txt 会带 \r，busybox 的 read 不会自己吃
     $BB tr -d '\r' < "$LAB/MANIFEST.txt" > "$lf" || die "cannot read MANIFEST.txt"
     : > "$seen"
@@ -815,6 +846,7 @@ verify)
         extra=$((extra + 1))
     done
     $BB rm -f "$seen" "$lf"
+    trap - EXIT HUP INT TERM
     echo "SUMMARY manifest=$n missing=$miss changed=$chg extra=$extra"
     [ "$miss" = 0 ] && [ "$chg" = 0 ] || exit 1
     ;;
@@ -863,6 +895,7 @@ prune)
 apply)
     name=${2:-}
     [ -n "$name" ] || die "usage: lut.sh apply <name>"
+    valid_name "$name" || die "bad name"
     need_tools
     [ -d "$LAB" ] || die "no $LAB"
     table=$(table_of "$name") || die "not found: $name (.cube or .bin)"
@@ -900,19 +933,26 @@ off)
     # 内存里就确实挂着一张 LUT，不能因为还原点丢了就假装完成。
     if [ ! -f "$ST/a18_orig.bin" ] && [ ! -f "$ST/current" ]; then
         [ -f "$ST/ready" ] || $BB rm -f "$ST/backup-mode"
+        [ -f "$ST/oled_orig" ] && oled_restore
         echo "OK nothing to restore"
         exit 0
     fi
     rc=0
+    still_restored=0
+    bv_restored=0
     # View4 四项写回原厂（[0]A12 [1]A13 [2]A14 [3]A17）
     "$REGT" view-restore > "$ST/off-view.log" 2>&1 || rc=1
     tm "view"
     if [ -f "$STILLBAK" ]; then
-        reg_table still-restore > "$ST/off-still.log" 2>&1 || rc=1
+        reg_table still-restore > "$ST/off-still.log" 2>&1 && still_restored=1 || rc=1
+    else
+        echo "WARN missing $STILLBAK; Still6 not restored" > "$ST/off-still.log"
     fi
     tm "still"
     if [ -f "$BVBAK" ]; then
-        reg_table bv-restore > "$ST/off-bv.log" 2>&1 || rc=1
+        reg_table bv-restore > "$ST/off-bv.log" 2>&1 && bv_restored=1 || rc=1
+    else
+        echo "WARN missing $BVBAK; BV12 not restored" > "$ST/off-bv.log"
     fi
     tm "bv"
     # A18 写回源：优先本次会话 dump 的还原点，它坏了退到随包原厂基线。
@@ -948,7 +988,7 @@ off)
     #   盲目 kick A18 会把画面留在"原厂 A18"而不是 p7 认定的那一档。
     # a18_orig.bin remains available after off; keep its backup backend pinned
     # until the volatile state directory is cleared on a subsequent boot.
-    $BB rm -f "$ST/ready" "$ST/current" "$ST/keep"
+    $BB rm -f "$ST/ready" "$ST/current" "$ST/keep" "$ST/retargeted"
     oled_restore
     tm "oled"
     kick_current
@@ -958,7 +998,11 @@ off)
         factory) _a18="A18=factory baseline" ;;
         *)       _a18="A18 skipped (back to factory on reboot)" ;;
     esac
-    echo "OK restored (view=4 factory, still=BV12+Still6 factory, $_a18)"
+    _still_desc="Still6+BV12 factory"
+    if [ "$still_restored" != 1 ] || [ "$bv_restored" != 1 ]; then
+        _still_desc="Still6=$([ "$still_restored" = 1 ] && echo factory || echo skipped)/BV12=$([ "$bv_restored" = 1 ] && echo factory || echo skipped)"
+    fi
+    echo "OK restored (view=4 factory, still=$_still_desc, $_a18)"
     plog "off"
     ;;
 

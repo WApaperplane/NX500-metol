@@ -36,6 +36,14 @@
 #define LUTPTR_N    23
 #define LUTPTR_LEN  (LUTPTR_N * 4)
 #define A18         0x81119F00u
+#define POOL_LO     0x81006000u
+#define POOL_HI     0x813EE4C0u
+#define SLOT_LEN    19712u
+
+static void barrier(void)
+{
+    __asm__ volatile("mcr p15, 0, %0, c7, c10, 4" :: "r"(0) : "memory");
+}
 
 static int same(const char *a, const char *b) { return strcmp(a, b) == 0; }
 
@@ -64,18 +72,15 @@ static void unmap_table(unsigned char *p, int mem, unsigned long page)
 
 static unsigned long rd32(const unsigned char *p, int i)
 {
-    const unsigned char *q = p + (LUTPTR_BASE & 0xFFF) + i * 4;
-    return (unsigned long)q[0] | ((unsigned long)q[1] << 8) |
-           ((unsigned long)q[2] << 16) | ((unsigned long)q[3] << 24);
+    volatile const unsigned int *q = (volatile const unsigned int *)(p + (LUTPTR_BASE & 0xFFF));
+    return (unsigned long)q[i];
 }
 
 static void wr32(unsigned char *p, int i, unsigned long v)
 {
-    unsigned char *q = p + (LUTPTR_BASE & 0xFFF) + i * 4;
-    q[0] = (unsigned char)(v & 0xFF);
-    q[1] = (unsigned char)((v >> 8) & 0xFF);
-    q[2] = (unsigned char)((v >> 16) & 0xFF);
-    q[3] = (unsigned char)((v >> 24) & 0xFF);
+    /* Atomic aligned 32-bit store so live RTOS never reads a torn pointer. */
+    volatile unsigned int *q = (volatile unsigned int *)(p + (LUTPTR_BASE & 0xFFF));
+    q[i] = (unsigned int)v;
 }
 
 static int all_a18(const unsigned char *p)
@@ -128,9 +133,14 @@ int main(int argc, char **argv)
     }
 
     if (same(argv[1], "set")) {
+        if (addr < POOL_LO || addr > POOL_HI - SLOT_LEN || (addr & 3u) != 0) {
+            fprintf(stderr, "REFUSE address %08lx outside LUT pool\n", addr);
+            return 2;
+        }
         p = map_table(1, &mem, &page);
         if (!p) return 3;
         for (i = 0; i < LUTPTR_N; i++) wr32(p, i, addr);
+        barrier();
         unmap_table(p, mem, page);
         p = map_table(0, &mem, &page);
         if (!p) return 3;
@@ -173,6 +183,7 @@ int main(int argc, char **argv)
     }
 
     if (same(argv[1], "restore")) {
+        int bad = 0;
         if (read_file(argv[2], buf)) return 2;
         p = map_table(1, &mem, &page);
         if (!p) return 3;
@@ -181,9 +192,15 @@ int main(int argc, char **argv)
                               ((unsigned long)buf[i * 4 + 2] << 16) | ((unsigned long)buf[i * 4 + 3] << 24);
             wr32(p, i, v);
         }
+        barrier();
+        for (i = 0; i < LUTPTR_N; i++) {
+            unsigned long v = (unsigned long)buf[i * 4] | ((unsigned long)buf[i * 4 + 1] << 8) |
+                              ((unsigned long)buf[i * 4 + 2] << 16) | ((unsigned long)buf[i * 4 + 3] << 24);
+            if (rd32(p, i) != v) bad++;
+        }
         unmap_table(p, mem, page);
-        printf("RESTORED %s\n", argv[2]);
-        return 0;
+        printf("RESTORED %s MISMATCH %d\n", argv[2], bad);
+        return bad ? 4 : 0;
     }
 
     fprintf(stderr, "unknown verb %s\n", argv[1]);

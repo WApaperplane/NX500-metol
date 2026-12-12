@@ -19,27 +19,40 @@
 BB=/opt/usr/nx-ks/busybox
 D=/opt/usr/nx-ks
 
-MODEL=$($BB head -1 /etc/version.info 2>/dev/null)
-case "$MODEL" in
-    NX1)
-        TPL=/opt/usr/nx-ks/gui_tpl.NX1
-        DST=/opt/usr/nx-ks/gui_ini.NX1
-        ;;
-    *)
-        TPL=/opt/usr/nx-ks/gui_tpl.NX500
-        DST=/opt/usr/nx-ks/gui_ini.NX500
-        ;;
-esac
+# /etc/version.info 第 1 行是固件版本号(1.12/1.41)、第 2 行才是机型(NX500/NX1)，且可能带 CRLF。
+if $BB tr -d '\r' < /etc/version.info 2>/dev/null | $BB grep -qx 'NX1'; then
+    TPL=/opt/usr/nx-ks/gui_tpl.NX1
+    DST=/opt/usr/nx-ks/gui_ini.NX1
+else
+    TPL=/opt/usr/nx-ks/gui_tpl.NX500
+    DST=/opt/usr/nx-ks/gui_ini.NX500
+fi
 
 [ -f "$TPL" ] || exit 0
 
-# 当前 WiFi IP(mlan0) —— 单 awk 一次提取
+NX_LANG=$($BB head -1 "$D/nxui/lang" 2>/dev/null | $BB tr -d ' \r\n')
+[ -n "${NX_LANG:-}" ] || NX_LANG=zh
+
+# 当前 WiFi IP（mlan0 优先，其次热点 uap0 / lan0）—— 单 awk 一次提取
 IP=$($BB ip addr ls 2>/dev/null | $BB awk '
-    /inet/ && /mlan0/ {
+    /inet / && /(mlan0|uap0|lan0)/ {
         for (i = 1; i <= NF; i++)
-            if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\//) { sub(/\/.*/, "", $i); print $i; exit }
+            if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\//) {
+                ip = $i; sub(/\/.*/, "", ip)
+                if ($0 ~ /mlan0/) { m = ip }
+                else if ($0 ~ /uap0/ && u == "") { u = ip }
+                else if (l == "") { l = ip }
+                break
+            }
+    }
+    END {
+        if (m != "") print m
+        else if (u != "") print u
+        else if (l != "") print l
     }')
-[ -z "$IP" ] && IP="WiFi未开"
+if [ -z "$IP" ]; then
+    [ "$NX_LANG" = en ] && IP="WiFi off" || IP="WiFi未开"
+fi
 
 # 远程状态 —— ssh:22 是否在监听（端口比进程名可靠；pidof 在相机 busybox 上坑过）
 if [ -x "$D/ssh_hint.sh" ]; then
@@ -47,7 +60,7 @@ if [ -x "$D/ssh_hint.sh" ]; then
 fi
 [ -n "${TN:-}" ] || TN="SSH?"
 
-TMP="$DST.tmp"
+TMP="$DST.tmp.$$"
 $BB sed -e "s/%%IP%%/$IP/g" -e "s/%%TN%%/$TN/g" "$TPL" > "$TMP" 2>/dev/null \
     || { $BB rm -f "$TMP"; exit 0; }
 
@@ -56,7 +69,6 @@ if [ -f "$DST" ] && $BB cmp -s "$TMP" "$DST"; then
     $BB rm -f "$TMP"
     exit 0
 fi
-# # exFAT 不覆盖式 rename：旧目录项会留在原地（2026-11-14 机上实测，每次 +1）
-$BB rm -f "$DST" 2>/dev/null
-mv -f "$TMP" "$DST"
+# $DST 位于机身内部 ext4 (/opt/usr/nx-ks)，直接 mv -f 原子替换，不留文件缺失窗口
+mv -f "$TMP" "$DST" || $BB rm -f "$TMP"
 exit 0

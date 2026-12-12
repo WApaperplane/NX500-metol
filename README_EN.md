@@ -3,25 +3,35 @@
 An enhancement mod for the **Samsung NX500 / NX1** (Tizen / DRIMe5), built on the community
 [`ottokiksmaler/nx500_nx1_modding`](https://github.com/ottokiksmaler/nx500_nx1_modding) upstream.
 
-**Repository** [WApaperplane/metol](https://github.com/WApaperplane/metol) (a fork; default branch `nxwa`) ·
+**Repository** [WApaperplane/NX500-metol](https://github.com/WApaperplane/NX500-metol) (a fork; default branch `nxwa`) ·
 **License** AGPL-3.0 (lineage in [ATTRIBUTION.md](ATTRIBUTION.md)) ·
-**Download** [Releases](https://github.com/WApaperplane/metol/releases)
+**Download** [Releases](https://github.com/WApaperplane/NX500-metol/releases)
 
 > 中文版见 [README.md](README.md)
 
-**Latest 1.15.11** — bilingual × two firmware variants, four packages per release:
+**Latest 1.15.12** — bilingual × two firmware variants, four packages per release:
 
 | Package | Target firmware | Notes |
 |---|---|---|
-| `Metol-1.15.11.zip` | **stock 1.12** (unmodified app / p7) | Chinese |
-| `Metol-1.15.11-EN.zip` | stock 1.12 | English menus / NXUI panel / README |
-| `Metol-1.15.11-reframe.zip` | **Reframe V1.53+ flashed** | Chinese, gamma closure rebuilt for the Reframe app fingerprint |
-| `Metol-1.15.11-reframe-EN.zip` | Reframe V1.53+ | English |
+| `Metol-1.15.12.zip` | **stock 1.12** (unmodified app / p7) | Chinese |
+| `Metol-1.15.12-EN.zip` | stock 1.12 | English menus / NXUI panel / README |
+| `Metol-1.15.12-reframe.zip` | **Reframe V1.53+ flashed** | Chinese, gamma closure rebuilt for the Reframe app fingerprint |
+| `Metol-1.15.12-reframe-EN.zip` | Reframe V1.53+ | English |
 
-**How to tell**: if `/usr/lib/libnx500_native_features.so` exists, the camera runs Reframe — use the
-`-reframe` package; otherwise use the stock package. `gamma-log117-install.sh` auto-detects and
-rejects the wrong one (`VARIANT_MISMATCH`). A wrong choice cannot brick the camera: closure install
-failures are ignored by `install.sh` (`|| true`, log at `/tmp/nx-ks-gamma.log`).
+### Working with Reframe Firmware
+
+Metol supports both **stock Samsung 1.12** and community **Reframe firmware (V1.53+)**:
+
+- **Clean split of responsibilities**: Eye-AF (Portrait6 / EyeAF) and native menu hooks are now implemented directly in **Reframe firmware**, so as of 1.15.12 Metol **no longer bundles Portrait6/EyeAF** in release packages (reducing both zip size and camera internal flash usage). Metol focuses on the NXUI 3D LUT / FilmLab panel, `pwfast` rapid previews, V-Log curve controls, SSH, 5 GHz Wi-Fi, and high-speed wireless album downloads.
+- **Auto-detection & conflict guard**: if `/usr/lib/libnx500_native_features.so` exists, the camera runs Reframe — use the `-reframe` package; otherwise use the stock package. `install.sh` and `gamma-log117-install.sh` auto-detect the variant and reject mismatched closures (`VARIANT_MISMATCH`, logged to `/tmp/nx-ks-gamma.log`; a wrong choice cannot brick the camera). `reframe-color-check.sh` also verifies Reframe's native Picture Wizard LUT switch before Metol applies a LUT or FilmLab look.
+
+### Highlights in 1.15.12
+
+- **3D LUT hot-switch fast path & C tool upgrades**: consecutive look switches skip redundant registry table writes, cutting on-device switch latency from ~290 ms to **~150 ms (−48%)**; `nx_slotwrite.arm` / `nx_lutptr.arm` / `nx_lutload.arm` now use aligned 32-bit transfers and idle zero-hashing.
+- **FilmLab speedup & hardening**: ships the 6 KB `pwfast.arm` direct pusher (~74 ms vs ~400 ms `pwsend.arm`), replaces `filmlab.conf` sourcing with a safe key-value parser, and fixes `filmlab.sh check`, `wbdump`, and `recipelib.sh` (internal storage & CRLF support).
+- **Reframe installer & V-Log fixes**: fixes `install.sh` dispatching `log117-reframe`, `gamma-log117-install.sh` `VARIANT_MISMATCH` handling, `vlog.sh` auto-creating `/mnt/mmc/NXDEMO51/logs` and auto-initializing `usb-guard` state, and `preflight.sh` checking installed `$KS/gamma`.
+- **Wireless album & security hardening**: adds the 1.8 KB static `nxrange.arm` ($O(1)$ 64-bit `_llseek` range streamer for >2 GB 4K MP4s) and `.SRW` RAW downloads in `download-cgi`; hardens `push-cgi`, `capdtm-cgi`, and `thumb-cgi`; adds optional `pubkey_only` SSH mode; fixes `pwrlog.sh` rotation, `gen_menu.sh` NX1 detection, `nxui.sh` fresh-SD seeding, and `uninstall.sh` legacy rollback safety.
+- **Slimmer packages**: removes Portrait6, PC-only scripts, duplicate glibc copies, and C sources from release zips.
 
 ---
 
@@ -449,7 +459,7 @@ verification, none is "should work".
 | Platform | NX500 firmware **1.12** (all features verified on device) | NX1 1.41 installs, but LUT / FilmLab / NXUI are not enabled there; other firmware versions are refused |
 | Colour | sRGB output: viewfinder and JPEG colours are trustworthy (basis of the 86 bundled tables, 34 of them generated against the measured input domain) | **AdobeRGB applies but is not calibrated**; in-camera smart filters (enum 14–18) take another 24-step dynamic path and are not covered |
 | Carriers | **JPEG stills + viewfinder + video (first frame carries the table)** | **RAW (`.SRW`) is not promised to be baked**; the ground is 8-bit 4:2:0 (10-bit unreachable, the built-in gamma interface has no consumer); a 4-minute take has been verified, frame-rate combinations are untested |
-| V-Log | **Camera-level gamma switch** — viewfinder and final image together; gated on A18 back to stock + neutral PW + no USB | The curve engine (RC5 `gamma-reload.sh`) is **not bundled** and must be placed in `$D/gamma/`; once log is on, LUT / FilmLab baselines change and tables must be re-picked |
+| V-Log | **Camera-level gamma switch** — viewfinder and final image together; gated on A18 back to stock + neutral PW + no USB | The Log117 / Log117-reframe closure is bundled and auto-installed to `$D/gamma/` (installed only, never auto-activated); once log is on, LUT / FilmLab baselines change and tables must be re-picked; final DMA handshake on Reframe is still under work |
 | Activation | LUT auto-loads after a write (waits for frame end, no keypress) | **Not boot-persistent** — power cycle restores stock; persistence needs an image patch |
 | Triggering | `nx_lutload.arm once` replays p7's own load sequence, aligned on the `CORE RSZ_OUT1_EOF` frame event | With the screen off or `di-camera-app` gone the ISP does not run, so the DMA-done interrupt never arrives — fall back to "half-press once" |
 | Shape | No flashing, no partition rewrite, fully reversible (A2 is the only optional p7 write) | Without touching the firmware partition, a reboot restores stock |

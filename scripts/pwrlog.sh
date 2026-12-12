@@ -78,19 +78,21 @@ rotate() {
     sz=$($BB wc -c < "$LOG" 2>/dev/null | $BB tr -d ' ')
     [ -n "${sz:-}" ] || return 0
     [ "$sz" -gt 204800 ] || return 0
-    $BB tail -c 102400 "$LOG" > "$LOG.tmp" 2>/dev/null \n        && { # exFAT 不覆盖式 rename：旧目录项会留在原地（2026-11-14 机上实测，每次 +1）
+    $BB tail -c 102400 "$LOG" > "$LOG.tmp" 2>/dev/null \
+        && { # exFAT 不覆盖式 rename：旧目录项会留在原地（2026-11-14 机上实测，每次 +1）
              $BB rm -f "$LOG" 2>/dev/null; $BB mv -f "$LOG.tmp" "$LOG"; }
 }
 
 case "${1:-once}" in
     boot)
         rotate
+        prev_tail=$($BB tail -3 "$LOG" 2>/dev/null | $BB grep -v '^prev tail:$' | $BB sed 's/^/  /')
         {
             printf '=== BOOT %s (up=%s) ===\n' "$(stamp)" "$(uptime_s)"
             printf '%s|CAP_POWER_OFF_STATUS=%s|POWER_SAVE=%s|DISPLAY_SAVE=%s\n' \
                 "$(stamp)" "$(pref 0xc2c4)" "$(pref 0x230)" "$(pref 0x22c)"
             printf 'prev tail:\n'
-            $BB tail -3 "$LOG" 2>/dev/null | $BB grep -v '^prev tail:$' | $BB sed 's/^/  /'
+            [ -n "$prev_tail" ] && printf '%s\n' "$prev_tail"
         } >> "$LOG" 2>&1
         exit 0
         ;;
@@ -113,7 +115,7 @@ case "${1:-once}" in
                 *) [ -r "/proc/$p/cmdline" ] && exit 0 ;;
             esac
         fi
-        $BB setsid sh "$0" loop >>/dev/null 2>&1 &
+        $BB setsid sh "$0" loop >/dev/null 2>&1 </dev/null &
         echo $! > "$PID"
         exit 0
         ;;

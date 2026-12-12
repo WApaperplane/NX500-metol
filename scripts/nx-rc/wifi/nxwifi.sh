@@ -41,8 +41,27 @@ POPUP=/opt/usr/nx-ks/popup_timeout
 DIALOG=/opt/usr/nx-ks/nxdialog.sh
 HOT_OWNER=/tmp/nx-lut-lite/wifi-hotspot.owner
 LOG=/mnt/mmc/nx-ks/wifi.log
+LOCK=/tmp/nx-lut-lite/nxwifi-cmd.lock
 mkdir -p /mnt/mmc/nx-ks 2>/dev/null
-log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
+rotate_log() {
+  [ -f "$LOG" ] || return 0
+  _sz=$("$BB" wc -c < "$LOG" 2>/dev/null | "$BB" tr -d ' ')
+  [ -n "${_sz:-}" ] && [ "$_sz" -gt 204800 ] || return 0
+  "$BB" tail -c 102400 "$LOG" > "$LOG.tmp.$$" 2>/dev/null \
+    && { "$BB" rm -f "$LOG" 2>/dev/null; "$BB" mv -f "$LOG.tmp.$$" "$LOG"; }
+}
+log() { rotate_log; printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
+log_scrub() {
+  rotate_log
+  printf '%s\n' "$*" | "$BB" awk '
+    /^(password|password_hex|passphrase|psk)=/ { sub(/=.*/, "=[REDACTED]") }
+    { print }' >>"$LOG" 2>/dev/null
+}
+wifi_lock() {
+  mkdir -p "${LOCK%/*}" 2>/dev/null
+  exec 9>>"$LOCK" || die WIFI_LOCK_UNAVAILABLE 1
+  "$BB" flock -n 9 2>/dev/null || die WIFI_BUSY 2
+}
 say() { printf '%s\n' "$*"; }
 die() { say "$1"; log "FAIL $1"; exit "${2:-1}"; }
 
@@ -64,7 +83,8 @@ nxl_install_one() {
     [ "$d" = "$(sha_of "$src")" ] && return 0
     [ -n "$alt" ] && [ "$d" = "$alt" ] && return 0
   fi
-  cp "$src" "$dst" && chmod "$mode" "$dst" || return 1
+  _tmp="$dst.tmp.$$"
+  cp "$src" "$_tmp" && chmod "$mode" "$_tmp" && mv -f "$_tmp" "$dst" || { rm -f "$_tmp"; return 1; }
   return 0
 }
 
@@ -173,7 +193,7 @@ reload_driver() {
     # 模块跟着脚本走（$MOD = 脚本目录/modules/），不依赖 /opt/usr/nx-lut-lite ——
     # 那个目录只有 radio 的 ensure_nxl_layout 才会铺，STA 这条路用不着 radio。
     cfg=$MOD
-    [ -f "$cfg" ] || cfg=$NXL_DIR/modules/cfg80211-cn-low5g.ko
+    [ -f "$cfg" ] || cfg=$NXL_DIR/wireless/cfg80211-cn-low5g.ko
   else
     cfg=/lib/modules/cfg80211.ko
   fi
@@ -189,7 +209,7 @@ reload_driver() {
   i=0
   while [ "$i" -lt 25 ]; do
     [ -d /sys/class/net/mlan0 ] && break
-    sleep 0.4
+    "$BB" sleep 0.4
     i=$((i+1))
   done
   [ -d /sys/class/net/mlan0 ] || { log "reload: mlan0 not created"; return 5; }
@@ -229,6 +249,7 @@ hotspot_notice() {
 
 case "${1:-status}" in
   start24)
+    wifi_lock
     preflight
     note_tethering
     ip=$(uap_ip)
@@ -240,9 +261,9 @@ case "${1:-status}" in
     log "start24 begin"
     if [ -x "$SRV" ]; then
       # 首选：对方的静态二进制，自带 SSID/密码读取与 2.4G 频段确认
-      out=$("$SRV" --hotspot-start-24 2>&1)
+      out=$("$SRV" --hotspot-start-24 2>&1 9>&-)
       rc=$?
-      printf '%s\n' "$out" >>"$LOG"
+      log_scrub "$out"
       case "$out" in
         *connected=1*) say "$out"; hotspot_notice "2.4GHz"; exit 0 ;;
       esac
@@ -257,7 +278,7 @@ case "${1:-status}" in
     while [ "$i" -lt 100 ]; do
       ip=$(uap_ip)
       [ -n "$ip" ] && break
-      sleep 0.2
+      "$BB" sleep 0.2
       i=$((i+1))
     done
     if [ -n "$ip" ]; then
@@ -271,16 +292,17 @@ case "${1:-status}" in
     exit 3
     ;;
   stop)
+    wifi_lock
     # 先退射频（还原 band word / 卸载 RAM 模块），再停 web 与热点
     if [ -x "$NXL_DIR/bin/nxl-wifi-radio" ]; then
-      "$NXL_DIR/bin/nxl-wifi-radio" --stop >>"$LOG" 2>&1
+      "$NXL_DIR/bin/nxl-wifi-radio" --stop >>"$LOG" 2>&1 9>&-
       log "stop radio rc=$?"
     elif [ -x "$RADIO" ]; then
-      "$RADIO" --stop >>"$LOG" 2>&1
+      "$RADIO" --stop >>"$LOG" 2>&1 9>&-
       log "stop radio(fallback) rc=$?"
     fi
     if [ -x "$SRV" ]; then
-      "$SRV" --stop >>"$LOG" 2>&1
+      "$SRV" --stop >>"$LOG" 2>&1 9>&-
       say "HOTSPOT_DOWN (server --stop rc=$?)"
       exit 0
     fi
@@ -296,7 +318,7 @@ case "${1:-status}" in
     i=0
     while [ "$i" -lt 50 ]; do
       [ -z "$(uap_ip)" ] && break
-      sleep 0.2
+      "$BB" sleep 0.2
       i=$((i+1))
     done
     if [ -z "$(uap_ip)" ]; then
@@ -337,6 +359,7 @@ case "${1:-status}" in
     exit 0
     ;;
   off)
+    wifi_lock
     # 断开 STA（相机离线）。恢复靠机身 WiFi 键或下次开机。
     ip=$(mlan_ip)
     if [ -z "$ip" ]; then
@@ -351,6 +374,8 @@ case "${1:-status}" in
     exit 0
     ;;
   sta5g)
+    wifi_lock
+    preflight
     # 让相机以客户端身份连 5 GHz：开 band word → 换 5G cfg80211 → 重载驱动(drv_mode=1) → 重连
     MACADDR=$(cat /opt/etc/.mac.info 2>/dev/null)
     [ -n "$MACADDR" ] || die "MAC_UNAVAILABLE" 1
@@ -391,6 +416,8 @@ case "${1:-status}" in
     exit 0
     ;;
   sta24)
+    wifi_lock
+    preflight
     # 回 2.4 GHz 局域网：band word 归零 + 用原厂 cfg80211 重载驱动
     MACADDR=$(cat /opt/etc/.mac.info 2>/dev/null)
     [ -n "$MACADDR" ] || die "MAC_UNAVAILABLE" 1
@@ -416,6 +443,7 @@ case "${1:-status}" in
     exit 0
     ;;
   start5g)
+    wifi_lock
     preflight
     [ -x "$RADIO" ] || die "RADIO_MISSING $RADIO" 1
     ensure_nxl_layout || die "NXL_LAYOUT_FAILED $NXL_DIR" 1
@@ -465,7 +493,7 @@ case "${1:-status}" in
     exit 0
     ;;
   *)
-    say "usage: nxwifi.sh start24|stop|status|start5g"
+    say "usage: nxwifi.sh album|sta5g|sta24|start5g|start24|stop|off|status"
     exit 2
     ;;
 esac

@@ -21,8 +21,8 @@
 #define POOL_LO   0x81006000u
 #define POOL_HI   0x813EE4C0u
 
-static unsigned char orig[SLOT_LEN];
-static unsigned char src[SLOT_LEN];
+static unsigned char orig[SLOT_LEN] __attribute__((aligned(4)));
+static unsigned char src[SLOT_LEN] __attribute__((aligned(4)));
 
 static int sc3(int n, int a, int b, int c)
 {
@@ -101,20 +101,23 @@ static void putu(const char *label, unsigned v)
     write_all(1, b, (unsigned)(p - b));
 }
 
-static unsigned parse_hex(const char *s)
+static int parse_hex(const char *s, unsigned *out)
 {
-    unsigned v = 0;
+    unsigned v = 0, digits = 0;
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    if (!*s) return -1;
     while (*s) {
         char c = *s++;
         unsigned d;
         if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
         else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a') + 10u;
         else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A') + 10u;
-        else break;
+        else return -1;
+        if (++digits > 8u) return -1;
         v = (v << 4) | d;
     }
-    return v;
+    *out = v;
+    return 0;
 }
 
 static int load_file(const char *path, unsigned char *dst, unsigned want)
@@ -165,7 +168,10 @@ int nx_main(unsigned *initial_stack)
         return 1;
     }
     mode = argv[1];
-    addr = parse_hex(argv[2]);
+    if (parse_hex(argv[2], &addr) < 0) {
+        say("REFUSE: invalid hex address\n");
+        return 1;
+    }
     src_path = argv[3];
     if (argc >= 5) bak_path = argv[4];
 
@@ -174,7 +180,7 @@ int nx_main(unsigned *initial_stack)
         say("FAIL unknown mode\n");
         return 1;
     }
-    if (addr < POOL_LO || addr + SLOT_LEN > POOL_HI) {
+    if (addr < POOL_LO || addr > POOL_HI - SLOT_LEN) {
         say("REFUSE: address outside the relocation window\n");
         return 1;
     }
@@ -198,7 +204,12 @@ int nx_main(unsigned *initial_stack)
 
     say("MODE "); say(mode); say("\nADDR "); { char b[16], *p = b; p = hex(p, addr); *p++ = '\n'; write_all(1, b, (unsigned)(p - b)); }
 
-    for (off = 0; off < SLOT_LEN; ++off) orig[off] = slot[off];
+    {
+        volatile unsigned *slotw = (volatile unsigned *)slot;
+        unsigned *origw = (unsigned *)orig;
+        unsigned i;
+        for (i = 0; i < SLOT_LEN / 4u; ++i) origw[i] = slotw[i];
+    }
 
     /* read mode: the file argument is the destination, nothing is written to RAM */
     if (equal(mode, "read")) {
@@ -221,12 +232,16 @@ int nx_main(unsigned *initial_stack)
     }
 
     {
+        volatile unsigned *slotw = (volatile unsigned *)slot;
+        const unsigned *srcw = (const unsigned *)src;
+        unsigned *origw = (unsigned *)orig;
         unsigned i;
-        for (i = 0; i < SLOT_LEN; ++i) slot[i] = src[i];
+        for (i = 0; i < SLOT_LEN / 4u; ++i) slotw[i] = srcw[i];
+        barrier();
+        for (i = 0; i < SLOT_LEN / 4u; ++i) origw[i] = slotw[i];
     }
-    barrier();
 
-    diff = diff_count((const unsigned char *)slot, src);
+    diff = diff_count(orig, src);
     putu("READBACK mismatched bytes = ", diff);
     if (diff != 0) { say("FAIL readback\n"); rc = 1; goto out; }
     say("READBACK ok\n");

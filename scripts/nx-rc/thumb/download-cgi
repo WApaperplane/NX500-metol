@@ -3,6 +3,7 @@
 LC_ALL=C
 export LC_ALL
 BUSYBOX=/opt/usr/nx-ks/busybox
+NXRANGE=/opt/usr/nx-ks/nx-rc/thumb/nxrange.arm
 METHOD=${REQUEST_METHOD:-GET}
 
 fail() {
@@ -63,7 +64,7 @@ case "$NAME" in
 esac
 EXT=$(printf '%s' "${NAME##*.}" | tr 'A-Z' 'a-z')
 case "$EXT" in
-    jpg|jpeg|png|gif|bmp|tif|tiff|mov|mp4|avi|3gp|m4v|webm) ;;
+    jpg|jpeg|png|gif|bmp|tif|tiff|srw|mov|mp4|avi|3gp|m4v|webm) ;;
     *) fail '404 Not Found' ;;
 esac
 
@@ -108,12 +109,12 @@ if [ "$NOT_MODIFIED" -eq 1 ]; then
     exit 0
 fi
 START=0
-END=$((SIZE - 1))
+END=$("$BUSYBOX" awk -v s="$SIZE" 'BEGIN{printf "%.0f", (s > 0 ? s - 1 : 0)}')
 PARTIAL=0
 # b/e 分片（见上方说明：本机 Range 头到不了 CGI）。
-# 去前导零 —— $((08)) 在 POSIX sh 里是八进制，会直接报错。
-case "$QS_B" in ''|*[!0-9]*) QS_B= ;; *) [ "${#QS_B}" -le 10 ] || QS_B= ;; esac
-case "$QS_E" in ''|*[!0-9]*) QS_E= ;; *) [ "${#QS_E}" -le 10 ] || QS_E= ;; esac
+# 去前导零 —— $((08)) 在 POSIX sh 里是八进制，会直接报错；支持 12 位（>2GB 4K 视频）。
+case "$QS_B" in ''|*[!0-9]*) QS_B= ;; *) [ "${#QS_B}" -le 12 ] || QS_B= ;; esac
+case "$QS_E" in ''|*[!0-9]*) QS_E= ;; *) [ "${#QS_E}" -le 12 ] || QS_E= ;; esac
 if [ -n "$QS_B" ]; then
     while :; do _t=${QS_B#0}; [ "$_t" = "$QS_B" ] && break; QS_B=$_t; done
     [ -n "$QS_B" ] || QS_B=0
@@ -122,20 +123,25 @@ if [ -n "$QS_E" ]; then
     while :; do _t=${QS_E#0}; [ "$_t" = "$QS_E" ] && break; QS_E=$_t; done
     [ -n "$QS_E" ] || QS_E=0
 fi
-if [ -n "$QS_B" ] && [ -n "$QS_E" ]; then
-    START=$QS_B
-    END=$QS_E
-    [ "$END" -lt "$SIZE" ] || END=$((SIZE - 1))
-    if [ "$START" -ge "$SIZE" ] || [ "$START" -gt "$END" ]; then
-        # 越界：回 0 字节，前端按长度判失败并不会把空片拼进去
-        printf 'Content-Type: application/octet-stream\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n'
-        exit 0
-    fi
-    PARTIAL=1
-fi
 LENGTH=$SIZE
-if [ "$PARTIAL" -eq 1 ]; then
-    LENGTH=$((END - START + 1))
+if [ -n "$QS_B" ] && [ -n "$QS_E" ]; then
+    RANGE_CALC=$("$BUSYBOX" awk -v s="$SIZE" -v b="$QS_B" -v e="$QS_E" 'BEGIN{
+        if (e >= s) e = s - 1;
+        if (b >= s || b > e) { print "EMPTY"; exit }
+        printf "OK %.0f %.0f %.0f\n", b, e, (e - b + 1);
+    }')
+    case "$RANGE_CALC" in
+        OK\ *)
+            set -- $RANGE_CALC
+            START=$2; END=$3; LENGTH=$4
+            PARTIAL=1
+            ;;
+        *)
+            # 越界：回 0 字节，前端按长度判失败并不会把空片拼进去
+            printf 'Content-Type: application/octet-stream\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n'
+            exit 0
+            ;;
+    esac
 fi
 
 case "$REL" in
@@ -154,7 +160,11 @@ printf "Content-Disposition: attachment; filename=\"%s\"; filename*=UTF-8''%s\r\
 printf 'X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n\r\n'
 [ "$METHOD" = HEAD ] && exit 0
 if [ "$PARTIAL" -eq 1 ]; then
-    tail -c "+$((START + 1))" <&3 | head -c "$LENGTH"
+    if [ -x "$NXRANGE" ]; then
+        exec "$NXRANGE" "$START" "$LENGTH" <&3
+    else
+        tail -c "+$((START + 1))" <&3 | head -c "$LENGTH"
+    fi
 else
     exec cat <&3
 fi

@@ -15,7 +15,13 @@
 
 BB=/opt/usr/nx-ks/busybox
 KS=/opt/usr/nx-ks
-CAP=/mnt/mmc/nx-srwcap
+if [ -n "${PREFLIGHT_GAMMA_DIR:-}" ]; then
+    CAP=$PREFLIGHT_GAMMA_DIR
+elif [ -d "$KS/gamma" ]; then
+    CAP=$KS/gamma
+else
+    CAP=/mnt/mmc/nx-srwcap
+fi
 MODE=${1:-}
 
 PW_NEUTRAL="100 100 100 10 10 10 10"
@@ -43,7 +49,7 @@ for c in "$KS/p0-state.sh" /tmp/nx-p0/p0-state.sh; do
 done
 if [ -n "$P0STATE" ]; then
     st=$($BB sh "$P0STATE" 2>/dev/null)
-    state=$(printf '%s\n' "$st" | sed -n 's/^STATE_TRUE=//p')
+    state=$(printf '%s\n' "$st" | $BB sed -n 's/^STATE_TRUE=//p')
     say REC_STATE "${state:-UNKNOWN}"
     if [ "$state" = IDLE ]; then
         pass NOT_RECORDING
@@ -56,29 +62,33 @@ fi
 
 # ---- 2. A18 回原厂（资源层）----
 lst=$($KS/lut.sh status 2>/dev/null)
-say LUT_STATUS "$(printf '%s\n' "$lst" | head -1)"
-if printf '%s\n' "$lst" | grep -q '^IDLE'; then
+say LUT_STATUS "$(printf '%s\n' "$lst" | $BB head -1)"
+if printf '%s\n' "$lst" | $BB grep -q '^IDLE'; then
     pass LUT_IDLE
 else
     fail LUT_IDLE "LUT 不是 IDLE 状态"
 fi
-if printf '%s\n' "$lst" | grep -q 'BACKUP absent'; then
+# lut.sh off 还原后会保留 /tmp/nx/lut/a18_orig.bin 直到重启；
+# 只有 ready/current 仍在（未还原）或视频指针仍被改写才代表 A18 未回原厂。
+if [ ! -f /tmp/nx/lut/ready ] && [ ! -f /tmp/nx/lut/current ] \
+   && ! printf '%s\n' "$lst" | $BB grep -q '^VIDEOPTR 23 slots'; then
     pass A18_NO_BACKUP
 else
-    # 有备份说明 begin 跑过，A18 可能被改
-    fail A18_NO_BACKUP "存在备份，A18 可能非原厂"
+    fail A18_NO_BACKUP "LUT 会话未彻底还原，先 lut.sh off"
 fi
-if printf '%s\n' "$lst" | grep -q 'STOCK  present'; then
+if printf '%s\n' "$lst" | $BB grep -q 'STOCK  present'; then
     pass A18_STOCK_PRESENT
+elif [ "$MODE" = srw ]; then
+    fail A18_STOCK_PRESENT "缺原厂表（先 lut.sh stock）"
 else
-    fail A18_STOCK_PRESENT "缺原厂表"
+    say A18_STOCK_PRESENT "OPTIONAL(not_required_for_vlog)"
 fi
 
 # ---- 3. PW 中性（效果层）----
 chk=$($KS/filmlab.sh check 2>/dev/null)
-line=$(printf '%s\n' "$chk" | grep 'ISP 现用参数')
+line=$(printf '%s\n' "$chk" | $BB grep 'R/G/B=' | $BB head -1)
 if [ -n "$line" ]; then
-    cur=$(printf '%s\n' "$line" | tr -cs '0-9' ' ' | awk '{print $1,$2,$3,$4,$5,$6,$7}')
+    cur=$(printf '%s\n' "$line" | $BB tr -cs '0-9' ' ' | $BB awk '{print $1,$2,$3,$4,$5,$6,$7}')
     say PW_CURRENT "$cur"
     if [ "$cur" = "$PW_NEUTRAL" ]; then
         pass PW_NEUTRAL
@@ -108,11 +118,15 @@ vlog)
     else
         fail GAMMA_ENGINE "未安装，跑 gamma-install.sh"
     fi
+    cap_missing=0
     for f in bin/nxl-gamma-reload.arm bin/nxl-lutidle.arm bin/nxl-native-refresh.arm \
         lut.sh lut-core.sh gamma-reload.sh data/clean-log/NXLOG_REF_V1.bin; do
-        [ -e "$CAP/$f" ] || fail CAP_FILES "缺 $f"
+        if [ ! -e "$CAP/$f" ]; then
+            fail CAP_FILES "缺 $f"
+            cap_missing=$((cap_missing + 1))
+        fi
     done
-    [ "$FAILED" = 0 ] && pass CAP_FILES
+    [ "$cap_missing" = 0 ] && pass CAP_FILES
     ;;
 srw)
     # 注意：SRW 工作区来自 CAP 池，不是 Linux 的 MemFree+Cached。

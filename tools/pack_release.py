@@ -37,11 +37,14 @@ ROOT_FILES = [
 ROOT_DIRS = ['scripts', 'looks', 'uninstall_pkg', 'metol-extensions', 'recovery']
 
 EXCLUDE_DIRS = {'__pycache__', '.git', '.github', '.workbuddy', 'node_modules', '.idea'}
-# 相机包不该带 PC 侧产物：portrait6/out 是主机 DLL 与部署副本的来源，
-# fixtures 是本地照片生成的测试帧（换机器本来就要重建）。
+# 相机包不该带 PC 侧产物、开发源码、测试夹具、重复系统库及已由 Reframe 原生接管的组件：
+#   portrait6/EyeAF 已直接由 Reframe 固件实现，Metol 发布包不再携带；
+#   rvf-pc 是 Windows PC 端工具；wifi/src 与 rvf041/src 是 C 源码，运行期不需要。
 EXCLUDE_PATH_PREFIXES = (
-    'metol-extensions/portrait6/out/',
-    'metol-extensions/portrait6/fixtures/',
+    'metol-extensions/portrait6/',
+    'metol-extensions/rvf-pc/',
+    'metol-extensions/rvf041/src/',
+    'scripts/nx-rc/wifi/src/',
 )
 EXCLUDE_FILE_RE = re.compile(
     r'(\.pyc$|\.pyo$|\.swp$|\.orig$|\.rej$|~$|^\.DS_Store$|^Thumbs\.db$|^\.gitignore$|\.log$)'

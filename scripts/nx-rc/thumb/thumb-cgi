@@ -29,68 +29,76 @@
 
 THUMB_DIR=/opt/usr/nx-ks/nx-rc/thumb
 NXTHUMB=$THUMB_DIR/nxthumb.arm
+BUSYBOX=/opt/usr/nx-ks/busybox
 
-# ---- URL 解码(%XX -> 字节;busybox httpd 可能已解码,无 % 则原样) ----
-urldecode() {
-    case "$1" in
-        *%*) printf '%b' "$(printf '%s' "$1" | sed 's/%/\\x/g')" ;;
-        *)   printf '%s' "$1" ;;
-    esac
+fail() {
+    _status=${2:-400 Bad Request}
+    printf 'Status: %s\r\n' "$_status"
+    printf 'Access-Control-Allow-Origin: *\r\n'
+    printf 'Content-Type: text/plain; charset=utf-8\r\n'
+    printf 'Cache-Control: no-store\r\n\r\n'
+    printf 'thumb error: %s\n' "$1"
+    exit 0
 }
 
 # ---- 参数解析 ----
 QS=${QUERY_STRING:-}
-F=""
+RAW_F=""
 W=400
 Q=82
-IFS='&'
+OLD_IFS=$IFS; IFS='&'; set -f
 for pair in $QS; do
     [ -z "$pair" ] && continue
     key=${pair%%=*}
     val=${pair#*=}
     case "$key" in
-        f) F=$(urldecode "$val") ;;
+        f) RAW_F=$val ;;
         w) W=$val ;;
         q) Q=$val ;;
     esac
 done
-unset IFS
+set +f
+IFS=$OLD_IFS
 
-fail() {
-    echo "Content-Type: text/plain; charset=utf-8"
-    echo "Cache-Control: no-store"
-    echo ""
-    echo "thumb error: $1"
-    exit 0
-}
+case "$RAW_F" in
+    *%0[0-9a-fA-F]*|*%1[0-9a-fA-F]*|*%7[fF]*) fail "invalid path" "400 Bad Request" ;;
+esac
+F=$("$BUSYBOX" httpd -d "$RAW_F" 2>/dev/null) || fail "invalid encoding" "400 Bad Request"
 
 # ---- 前置检查 ----
-[ -r "$THUMB_DIR/thumb-cache.sh" ] || fail "thumbnail library not found"
+[ -r "$THUMB_DIR/thumb-cache.sh" ] || fail "thumbnail library not found" "500 Internal Server Error"
 . "$THUMB_DIR/thumb-cache.sh"
-thumb_find_sd || fail "SD card not found"
+thumb_find_sd || fail "SD card not found" "404 Not Found"
 thumb_dimensions "$W" "$Q"
-[ -n "$F" ] && [ "$F" != "/" ] || fail "missing f parameter"
+[ -n "$F" ] && [ "$F" != "/" ] || fail "missing f parameter" "400 Bad Request"
 
-# ---- 路径安全:仅允许 DCIM 下的相对路径 ----
+# ---- 路径安全:仅允许 DCIM 下的相对路径（含符号链接越界校验）----
 F=$(printf '%s' "$F" | sed 's#^/*##; s#/*$##')
-case "$F" in
-    *".."*|*"//"*|*"\\"*) fail "invalid path" ;;
+case "/$F/" in
+    *//*|*/./*|*/../*|*\\*|*[[:cntrl:]]*) fail "invalid path" "400 Bad Request" ;;
 esac
 # 容忍前端传 DCIM/ 前缀
 case "$F" in
     DCIM/*) F=${F#DCIM/} ;;
 esac
-[ -n "$F" ] || fail "invalid path"
+[ -n "$F" ] || fail "invalid path" "400 Bad Request"
 
 # 扩展名白名单(仅图片)
 EXT=$(printf '%s' "$F" | sed 's/.*\.//' | tr 'A-Z' 'a-z')
 case "$EXT" in
     jpg|jpeg|png|gif|bmp|tif|tiff) ;;
-    *) fail "unsupported type: .$EXT" ;;
+    *) fail "unsupported type: .$EXT" "404 Not Found" ;;
 esac
 
 thumb_paths "$F" "$W" "$Q"
-[ -f "$SRC" ] || fail "source not found"
+REAL_DCIM=$(readlink -f "$SD/DCIM" 2>/dev/null)
+REAL_SRC=$(readlink -f "$SRC" 2>/dev/null)
+case "$REAL_SRC" in
+    "$REAL_DCIM/"*) ;;
+    *) fail "source not found" "404 Not Found" ;;
+esac
+[ -f "$REAL_SRC" ] || fail "source not found" "404 Not Found"
+SRC=$REAL_SRC
 
 # ---- 路径一:直切内嵌图 ----
 # 只对 JPEG 有意义。nxthumb 自己校验 SOI/SOF/EOI 边界，任何不符都退回
@@ -137,10 +145,13 @@ if [ -x "$NXTHUMB" ]; then
 fi
 
 # ---- 路径二:生成并缓存(保留限并发/限内存/限时护栏) ----
-thumb_generate "$W" "$Q" || fail "thumbnail generation failed"
+thumb_generate "$W" "$Q" || fail "thumbnail generation failed" "500 Internal Server Error"
 
 # ---- 输出 ----
+CACHE_LEN=$("$BUSYBOX" wc -c < "$CACHE" 2>/dev/null | "$BUSYBOX" tr -d ' ')
 echo "Content-Type: image/jpeg"
+echo "Access-Control-Allow-Origin: *"
+[ -n "${CACHE_LEN:-}" ] && echo "Content-Length: $CACHE_LEN"
 echo "Cache-Control: public, max-age=3600"
 echo ""
 cat "$CACHE"

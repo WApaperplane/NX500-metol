@@ -6,7 +6,9 @@ if [ -e "$_storage_config" ] || [ -L "$_storage_config" ]; then
         echo 'ERR invalid storage config' >&2; return 1;
     }
     _storage_lut=; _storage_film=
+    _storage_cr=$(printf '\r')
     while IFS= read -r _storage_line || [ -n "$_storage_line" ]; do
+        _storage_line=${_storage_line%"$_storage_cr"}
         case "$_storage_line" in
             ''|'#'*) continue ;;
             LUT_STORAGE=sd|LUT_STORAGE=internal)

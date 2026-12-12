@@ -26,7 +26,26 @@ BB=$D/busybox
 [ -x "$BB" ] || BB=/opt/usr/nx-ks/busybox
 [ -x "$BB" ] || BB=/mnt/mmc/busybox
 LOG=/mnt/mmc/nx-ks/video.log
-mkdir -p /mnt/mmc/nx-ks 2>/dev/null
+LOCK=/tmp/nx-ks-video/video.lock
+mkdir -p /mnt/mmc/nx-ks /tmp/nx-ks-video 2>/dev/null
+rotate_log() {
+  [ -f "$LOG" ] || return 0
+  _sz=$("$BB" wc -c < "$LOG" 2>/dev/null | "$BB" tr -d ' ')
+  [ -n "${_sz:-}" ] && [ "$_sz" -gt 204800 ] || return 0
+  "$BB" tail -c 102400 "$LOG" > "$LOG.tmp.$$" 2>/dev/null \
+    && { "$BB" rm -f "$LOG" 2>/dev/null; "$BB" mv -f "$LOG.tmp.$$" "$LOG"; }
+}
+recording() {
+  _pid=$("$BB" pidof di-camera-app 2>/dev/null | "$BB" awk '{print $1}')
+  [ -n "$_pid" ] || return 1
+  for _p in /proc/"$_pid"/fd/*; do
+    [ -e "$_p" ] || continue
+    case "$(readlink "$_p" 2>/dev/null)" in
+      *.MP4*|*.mp4*) return 0 ;;
+    esac
+  done
+  return 1
+}
 
 # 组件（SHA256 与 RC6.14.10 固定）
 OPS_SHA=c5ab4fad18a3908f2c90058665b158c925267d88dd9c2e01c349fa9b149d759d
@@ -41,7 +60,7 @@ FULL=$HOME_DIR/bin/nxl-video-fullwidth.arm
 REFRESH=$HOME_DIR/bin/nxl-native-refresh.arm
 USB=$HOME_DIR/bin/nxl-usb-guard.arm
 
-log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
+log() { rotate_log; printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
 say() { printf '%s\n' "$*"; }
 bad() { say "VIDEO_COMPONENT_IDENTITY_FAILED $1"; log "identity fail $1"; exit 1; }
 
@@ -136,6 +155,13 @@ case "$MODE_ARG" in
 esac
 
 identify
+exec 9>>"$LOCK" || { say "VIDEO_LOCK_UNAVAILABLE"; exit 1; }
+"$BB" flock -n 9 2>/dev/null || { say "VIDEO_BUSY"; exit 1; }
+if recording; then
+  say "VIDEO_RECORDING_ACTIVE_REFUSE"
+  log "refused $MODE_ARG: recording active"
+  exit 1
+fi
 usb_check BEFORE_VIDEO || exit 1
 
 case "$MODE_ARG" in

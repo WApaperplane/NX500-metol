@@ -66,10 +66,14 @@ if [ ! -f /usr/sbin/bluetoothd.orig ]; then
 fi
 
 # ---- 3. 停进程（原来直接 rm -r 会留占用僵尸）----
+[ -x "$DIR/pwrlog.sh" ] && sh "$DIR/pwrlog.sh" stop >/dev/null 2>&1
+[ -x "$DIR/lut_video.sh" ] && sh "$DIR/lut_video.sh" off >/dev/null 2>&1
 for p in keyscan mod_gui mod_lapse nx-rc.sh onscreen_rc onscreen_ov \
          onscreen_235 nx-remote-controller-daemon nx-input-injector \
          xev-nx telnetd tcpsvd ftpd focus_stack focus_buttons \
-         popup_entry thumb-cgi push-cgi; do
+         popup_entry thumb-cgi push-cgi dropbear nxui.arm nx_lutload.arm \
+         nxl-wifi-server nxl-wifi-radio nxl-gamma-reload.arm nxl-gamma-life.arm \
+         nxl-lutidle.arm; do
 	killall -q "$p" 2>/dev/null
 done
 sleep 2
@@ -83,6 +87,23 @@ if [ -f "$DIR/popup_timeout" ]; then
 	fi
 fi
 echo "popup 备份 : ${POPUP_SD:-未备份}" >> "$LOG"
+
+# ---- 4.5 回滚可能遗留的扩展钩子（防老机曾装过 eyeaf/rvf 删掉 $DIR 后变砖）----
+UNIT=/usr/lib/systemd/system/di-camera-app.service
+if [ -f "$UNIT" ] && grep -q '/opt/usr/nx-ks/eyeaf/launch\.sh' "$UNIT" 2>/dev/null; then
+	echo "检测到遗留 eyeaf unit 钩子，先自动回滚..." >> "$LOG"
+	if [ -x "$DIR/eyeaf-install.sh" ]; then
+		sh "$DIR/eyeaf-install.sh" rollback >> "$LOG" 2>&1
+	fi
+	if grep -q '/opt/usr/nx-ks/eyeaf/launch\.sh' "$UNIT" 2>/dev/null; then
+		echo "★ 拒绝删除 $DIR：$UNIT 仍指向 eyeaf/launch.sh，继续卸载会导致黑屏" >> "$LOG"
+		[ -x "$DIR/popup_timeout" ] && "$DIR/popup_timeout" " [ 卸载中止: 请先回滚 EyeAF ] " 5
+		exit 1
+	fi
+fi
+if [ -f /opt/usr/nx-lut-lite/.replaced/.inventory ] && [ -x "$DIR/nxwifi-rvf-install.sh" ]; then
+	sh "$DIR/nxwifi-rvf-install.sh" rollback >> "$LOG" 2>&1 || true
+fi
 
 # ---- 5. 删 mod 主体 + 清 swapmod（★ rm -rf 防目录已部分缺失时报错中断）----
 mount -o remount,rw / 2>/dev/null

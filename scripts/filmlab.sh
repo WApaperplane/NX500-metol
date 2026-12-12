@@ -80,11 +80,41 @@ fi
 # ---- 外置设置数据（filmlab.conf；2026-10-09）----
 #   「校准结果 / 开关 / 通道参数」等【数据】放这里 ⇒ 改数据不改脚本。
 #   管理工具（PC 侧）：python test_server/filmlab/flab.py conf --set K=V …  + deploy --conf
-#   格式：KEY=VALUE 每行一条（busybox sh 可直接 . source）。
+#   格式：KEY=VALUE 每行一条（纯键值解析，不作为 shell 脚本执行，防 SD 卡注入并兼容 CRLF）。
 #   优先级：conf（持久配置）> 环境变量 > 脚本默认；下方 ${VAR:-默认} 不覆盖已设值。
 #   ★ 逃生门：临时调试想用 env 覆盖时，前缀 FILMLAB_NO_CONF=1 跳过 conf。
-if [ -z "${FILMLAB_NO_CONF:-}" ] && [ -f "$LAB/filmlab.conf" ]; then
-  . "$LAB/filmlab.conf" 2>/dev/null
+if [ -z "${FILMLAB_NO_CONF:-}" ] && [ -f "$LAB/filmlab.conf" ] && [ ! -L "$LAB/filmlab.conf" ]; then
+  while IFS= read -r _fl_line || [ -n "$_fl_line" ]; do
+    _fl_line=$(printf '%s' "$_fl_line" | tr -d '\r')
+    case "$_fl_line" in
+      ''|'#'*) continue ;;
+      *=*)
+        _fl_k=${_fl_line%%=*}
+        _fl_v=${_fl_line#*=}
+        case "$_fl_v" in \"*\") _fl_v=${_fl_v#\"}; _fl_v=${_fl_v%\"} ;; \'*\') _fl_v=${_fl_v#\'}; _fl_v=${_fl_v%\'} ;; esac
+        case "$_fl_v" in *[!a-zA-Z0-9_./:-]*) continue ;; esac
+        case "$_fl_k" in
+          FILMLAB_MODE) FILMLAB_MODE=$_fl_v ;;
+          FILMLAB_SAVE) FILMLAB_SAVE=$_fl_v ;;
+          FILMLAB_MID) FILMLAB_MID=$_fl_v ;;
+          FILMLAB_PW) FILMLAB_PW=$_fl_v ;;
+          FILMLAB_PWSLEEP) FILMLAB_PWSLEEP=$_fl_v ;;
+          FILMLAB_WB_APP) FILMLAB_WB_APP=$_fl_v ;;
+          FILMLAB_ENC_RGB) FILMLAB_ENC_RGB=$_fl_v ;;
+          PWSEND) PWSEND=$_fl_v ;;
+          PWFAST) PWFAST=$_fl_v ;;
+          PWID_R) PWID_R=$_fl_v ;;
+          PWID_G) PWID_G=$_fl_v ;;
+          PWID_B) PWID_B=$_fl_v ;;
+          PWID_H) PWID_H=$_fl_v ;;
+          PWID_S) PWID_S=$_fl_v ;;
+          PWID_P) PWID_P=$_fl_v ;;
+          PWID_C) PWID_C=$_fl_v ;;
+        esac
+        ;;
+    esac
+  done < "$LAB/filmlab.conf"
+  unset _fl_line _fl_k _fl_v
 fi
 
 # ---- prefman 布局（★ 来自 prefman info 0 的官方命名表，4/4 对齐已验证）----
@@ -163,9 +193,9 @@ set_wb() {
 }
 get_wb()      { prefman get 0 "$(printf 0x%05x $WB_K)" l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p'; }
 get_wb_type() { prefman get 0 "$(printf 0x%05x $WB_TYPE)" l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p'; }
-get_tint()    { V=$(prefman get 0 "$(printf 0x%05x $WB_MANUAL_BA)" l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p');
+get_tint_at() { V=$(prefman get 0 "$(printf 0x%05x "$1")" l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p');
                 echo "A=$(( (V >> 16) & 0xffff )) B=$(( V & 0xffff ))"; }
-get_wb() { prefman get 0 "$(printf 0x%05x $WB_K)" l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p'; }
+get_tint()    { get_tint_at "$WB_MANUAL_BA"; }
 
 # =====================================================================
 # ★★★ PW「画面生效」—— 上机实测定论（2026-10-08 夜，NX500 v1.12）
@@ -405,7 +435,12 @@ pw_lock() {
 # pw_direct <R> <G> <B> <HUE> <SAT> <SHARP> <CON> [--yes]
 #   默认 dry-run（只打印）；--yes 才真发。七维任一为空 ⇒ 拒绝（防静默坏值）。
 pw_direct() {
-  [ -x "$PWSEND" ] || { echo "  ③ PW直推: 缺 $PWSEND（先部署）——跳过"; return 1; }
+  YES="${8:-}"
+  if [ "$YES" = "--yes" ]; then
+    [ -x "$PWFAST" ] || [ -x "$PWSEND" ] || { echo "  ③ PW直推: 缺 $PWFAST 与 $PWSEND（先部署）——跳过"; return 1; }
+  else
+    [ -x "$PWSEND" ] || { echo "  ③ PW直推: 缺 $PWSEND（先部署）——跳过"; return 1; }
+  fi
   case "" in
     $1|$2|$3|$4|$5|$6|$7)
       echo "  ③ PW直推: 七维有空值 —— 拒绝发送（防静默坏值）"
@@ -416,7 +451,6 @@ pw_direct() {
   #   缓存放 tmpfs：重启即清；超过 90 秒没用过就作废 —— 相机别处改过 PW 时
   #   靠这个兜底，宁可多推一次也不要按旧值算差异。
   #   非 UI（CLI / neutral）永远全量推：诊断路径不要聪明。
-  YES="$8"
   PICK=
   FULL=1
   if [ "$YES" = "--yes" ] && [ "${UI_REQUEST:-0}" = 1 ] && [ -f "$PW_CACHE" ]; then
@@ -529,8 +563,7 @@ trigger_reload() {
 isp_pw_snapshot() {
   # ★ 用 -F'|' 取第 4 列（varlist 列序: [idx]| NAME | len | ID(Hex) | ID(Dec)|）
   #   别用 gsub(/.*\|/)——贪婪匹配会吃到最后一列的数字，把 hex 读成十进制值。
-  st cap capdtm varlist 2>/dev/null | tr -d '
-' | sed 's/\[[0-9;]*m//g'   | /opt/usr/nx-ks/busybox awk -F'|' '
+  st cap capdtm varlist 2>/dev/null | tr -d '\r' | sed 's/\[[0-9;]*m//g' | /opt/usr/nx-ks/busybox awk -F'|' '
     /VARIABLE_PWCOLOR_[RGB]|VARIABLE_PWHUE|VARIABLE_PWSATURATION|VARIABLE_PWSHARPNESS|VARIABLE_PWCONTRAST/ {
       n = $2; gsub(/VARIABLE_/, "", n); gsub(/ /, "", n)
       h = $4; gsub(/ /, "", h)
@@ -700,7 +733,7 @@ jtable() {
     }
     key != "" && /^[ \t]*"[^"]*"[ \t]*:/ {
       name=$0; sub(/^[ \t]*"/,"",name); sub(/".*$/,"",name)
-      val=$0; gsub(/[^0-9-]/,"",val)
+      val=$0; sub(/^[^:]*:/,"",val); gsub(/[^0-9-]/,"",val)
       F[name]=val; next
     }
     key != "" && /^[ \t]*\}[ \t]*,?[ \t]*$/ {
@@ -726,7 +759,7 @@ jline() {
     }
     /^[ \t]*"[^"]*"[ \t]*:/ && key == want {
       name=$0; sub(/^[ \t]*"/,"",name); sub(/".*$/,"",name)
-      val=$0; gsub(/[^0-9-]/,"",val)
+      val=$0; sub(/^[^:]*:/,"",val); gsub(/[^0-9-]/,"",val)
       F[name]=val; next
     }
     /^[ \t]*\}[ \t]*,?[ \t]*$/ {
@@ -891,10 +924,11 @@ show)
 #   命令（见下方 reset 分支），两者语义差得远，不能共用一个词。
 neutral)
   if [ -f /usr/lib/libnx500_native_features.so ]; then
-    [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || exit 1
+    [ -r "$D/reframe-color-check.sh" ] || { echo "REJECT: missing $D/reframe-color-check.sh"; exit 1; }
+    sh "$D/reframe-color-check.sh" || exit 1
   fi
-  if [ "$FILMLAB_PW" != 1 ] || [ ! -x "$PWSEND" ]; then
-    echo "REJECT: neutral requires FILMLAB_PW=1, pwsend.arm and verified A2 firmware"
+  if [ "$FILMLAB_PW" != 1 ] || { [ ! -x "$PWFAST" ] && [ ! -x "$PWSEND" ]; }; then
+    echo "REJECT: neutral requires FILMLAB_PW=1, pwfast.arm/pwsend.arm and verified A2 firmware"
     exit 1
   fi
   # ★ 2026-11-14：直推前落到 CUSTOM1。与 apply 同理 —— 否则「还原」的中性值会被
@@ -913,12 +947,13 @@ neutral)
 #---------------------------------------------------------------
 apply)
   if [ -f /usr/lib/libnx500_native_features.so ]; then
-    [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || exit 1
+    [ -r "$D/reframe-color-check.sh" ] || { echo "REJECT: missing $D/reframe-color-check.sh"; exit 1; }
+    sh "$D/reframe-color-check.sh" || exit 1
   fi
   [ -z "$REC" ] && { echo "用法: apply <recipe> [slot]"; exit 1; }
   tm "enter"
-  if [ "$UI_REQUEST" = 1 ] && { [ "$FILMLAB_PW" != 1 ] || [ ! -x "$PWSEND" ]; }; then
-    echo "REJECT: preview/commit requires FILMLAB_PW=1, pwsend.arm and verified A2 firmware"
+  if [ "$UI_REQUEST" = 1 ] && { [ "$FILMLAB_PW" != 1 ] || { [ ! -x "$PWFAST" ] && [ ! -x "$PWSEND" ]; }; }; then
+    echo "REJECT: preview/commit requires FILMLAB_PW=1, pwfast.arm/pwsend.arm and verified A2 firmware"
     exit 1
   fi
   pw_lock || exit 1
@@ -977,7 +1012,7 @@ apply)
     VALUE_PARAM=$((VALUE_PARAM + 1))
   done
   if [ "$UI_REQUEST" = 1 ]; then
-    pw_lock && pw_preenter_custom1 || exit 1
+    pw_preenter_custom1 || exit 1
     tm "preenter"
     TARGET_PW=${TARGET_PW:-$PREKNOWN}
     if [ "$TARGET_PW" != "0x140009" ]; then
@@ -1066,8 +1101,7 @@ apply)
   fi
   echo "  已写入($SAVED):"
   echo "  R=$(get_r 0 $SLOT) G=$(get_r 1 $SLOT) B=$(get_r 2 $SLOT) HUE=$(get_r 3 $SLOT) SAT=$(get_r 4 $SLOT) SHARP=$(get_r 5 $SLOT) CON=$(get_r 6 $SLOT)"
-  echo "  PW_TYPE  = $(st cap capdtm getusr 20 2>/dev/null | tr -d '
-' | sed -n 's/.*UserData is \(.*\)//p')"
+  echo "  PW_TYPE  = $(st cap capdtm getusr 20 2>/dev/null | tr -d '\r' | sed -n 's/.*UserData is \(.*\)/\1/p')"
   echo "  通道: ①存储=已写  ②选择=$RELOAD  模式触发=$RELOAD2"
   case "$RELOAD" in *VERIFY-FAIL*) echo "  ★★ 自证失败：切完回读不等于目标（② 通道没落到目标槽）";; esac
   # ★★ 客观判据：ISP 手上的 7 维到底是不是这个槽的值
@@ -1136,8 +1170,8 @@ wbdump)
   echo "=== WB 段完整状态 ==="
   printf "  %-34s %s\n" "WB_TYPE (0xa390)" "$(get_wb_type)"
   printf "  %-34s %s\n" "WB_K_VALUE (0xa394)" "$(get_wb)"
-  printf "  %-34s %s\n" "WB_K_BA (0xa3c0)" "$(get_tint)"
-  printf "  %-34s %s\n" "WB_CUSTOM_BA (0xa3bc)" "$(get_tint)"
+  printf "  %-34s %s\n" "WB_K_BA (0xa3c0)" "$(get_tint_at "$WB_MANUAL_BA")"
+  printf "  %-34s %s\n" "WB_CUSTOM_BA (0xa3bc)" "$(get_tint_at "$WB_CUSTOM_BA")"
   printf "  %-34s %s\n" "CWB_RED (0xa3c4)" "$(prefman get 0 0x0a3c4 l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p')"
   printf "  %-34s %s\n" "CWB_GREEN (0xa3c8)" "$(prefman get 0 0x0a3c8 l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p')"
   printf "  %-34s %s\n" "CWB_BLUE (0xa3cc)" "$(prefman get 0 0x0a3cc l 2>/dev/null | tr -d '\r' | sed -n 's/.*value = \([-0-9]*\).*/\1/p')"
@@ -1147,14 +1181,35 @@ wbdump)
 #---------------------------------------------------------------
 preset)
   # 把配方写进指定槽（默认 9），用于预置 3 个可见槽
+  if [ -f /usr/lib/libnx500_native_features.so ]; then
+    [ -r "$D/reframe-color-check.sh" ] || { echo "REJECT: missing $D/reframe-color-check.sh"; exit 1; }
+    sh "$D/reframe-color-check.sh" || exit 1
+  fi
   R=$2; T=$3
   [ -z "$R" ] && { echo "用法: preset <recipe> [slot]"; exit 1; }
   [ -z "$T" ] && T=9
-  ok_slot $T || { echo "拒绝：slot $T 不是 UI 可见槽（只允许 9/10/11）。"; exit 1; }
-  set_r 0 $T "$(jval $R R_COLOR)"; set_r 1 $T "$(jval $R G_COLOR)"
-  set_r 2 $T "$(jval $R B_COLOR)"; set_r 3 $T "$(jval $R HUE)"
-  set_r 4 $T "$(jval $R SATURATION)"; set_r 5 $T "$(jval $R SHARPNESS)"
-  set_r 6 $T "$(jval $R CONTRAST)"
+  ok_slot "$T" || { echo "拒绝：slot $T 不是 UI 可见槽（只允许 9/10/11）。"; exit 1; }
+  pw_lock || exit 1
+  LINE=$(jline "$R")
+  OIFS="$IFS"; IFS='|'
+  # shellcheck disable=SC2086
+  set -- $LINE
+  IFS="$OIFS"
+  V0=$1; V1=$2; V2=$3; V3=$4; V4=$5; V5=$6; V6=$7
+  case "" in
+    $V0|$V1|$V2|$V3|$V4|$V5|$V6) echo "REJECT: missing recipe values for '$R'"; exit 1 ;;
+  esac
+  VALUE_PARAM=0
+  for VALUE in "$V0" "$V1" "$V2" "$V3" "$V4" "$V5" "$V6"; do
+    case "$VALUE" in ''|*[!0-9]*) echo "REJECT: nonnumeric recipe value"; exit 1 ;; esac
+    VALUE_MAX=20; [ "$VALUE_PARAM" -lt 3 ] && VALUE_MAX=200
+    [ "$VALUE" -le "$VALUE_MAX" ] || { echo "REJECT: recipe value out of range"; exit 1; }
+    VALUE_PARAM=$((VALUE_PARAM + 1))
+  done
+  backup_slot "$T" || { echo "REJECT: cannot back up slot $T"; exit 1; }
+  set_r 0 "$T" "$V0" && set_r 1 "$T" "$V1" && set_r 2 "$T" "$V2" &&
+    set_r 3 "$T" "$V3" && set_r 4 "$T" "$V4" && set_r 5 "$T" "$V5" &&
+    set_r 6 "$T" "$V6" || { echo "REJECT: slot write failed"; exit 1; }
   echo "预设 $R -> slot $T:
     R=$(get_r 0 $T) G=$(get_r 1 $T) B=$(get_r 2 $T) HUE=$(get_r 3 $T) SAT=$(get_r 4 $T) SHARP=$(get_r 5 $T) CON=$(get_r 6 $T)"
   echo "  提示：现在可在机身 UI 上选对应的『自定义』槽查看"
@@ -1211,6 +1266,11 @@ cycle)
   # 状态文件记录当前索引。★ 2026-11-13 起在 tmpfs。
   #   重启后归零是有意的：slot 9 的 PW 值会留着，但游标从头开始只是顺序错位，
   #   不会写错数据；而把它留在 SD 上，每次按 S1 都在重写同名小文件。
+  if [ -f /usr/lib/libnx500_native_features.so ]; then
+    [ -r "$D/reframe-color-check.sh" ] || { echo "REJECT: missing $D/reframe-color-check.sh"; exit 1; }
+    sh "$D/reframe-color-check.sh" || exit 1
+  fi
+  pw_lock || exit 1
   ST=$(nx_ram filmlab)/cur.idx
   N=$(jlist | grep -c .)
   [ -z "$N" ] || [ "$N" -lt 1 ] && { echo "配方库为空"; exit 1; }
@@ -1221,19 +1281,38 @@ cycle)
   # 取第 NEXT 个配方名
   KEY=$(jlist | sed -n "$((NEXT+1))p")
   [ -z "$KEY" ] && { echo "取配方名失败"; exit 1; }
+  LINE=$(jline "$KEY")
+  OIFS="$IFS"; IFS='|'
+  # shellcheck disable=SC2086
+  set -- $LINE
+  IFS="$OIFS"
+  V0=$1; V1=$2; V2=$3; V3=$4; V4=$5; V5=$6; V6=$7
+  case "" in
+    $V0|$V1|$V2|$V3|$V4|$V5|$V6) echo "REJECT: missing recipe values for '$KEY'"; exit 1 ;;
+  esac
+  VALUE_PARAM=0
+  for VALUE in "$V0" "$V1" "$V2" "$V3" "$V4" "$V5" "$V6"; do
+    case "$VALUE" in ''|*[!0-9]*) echo "REJECT: nonnumeric recipe value"; exit 1 ;; esac
+    VALUE_MAX=20; [ "$VALUE_PARAM" -lt 3 ] && VALUE_MAX=200
+    [ "$VALUE" -le "$VALUE_MAX" ] || { echo "REJECT: recipe value out of range"; exit 1; }
+    VALUE_PARAM=$((VALUE_PARAM + 1))
+  done
   # 固定写 slot 9（UI 上的自定义1），保证"当前选中项"固定
   SLOT=9
   ENUM=$(enum_of_slot $SLOT)
-  set_r 0 $SLOT "$(jval $KEY R_COLOR)"; set_r 1 $SLOT "$(jval $KEY G_COLOR)"
-  set_r 2 $SLOT "$(jval $KEY B_COLOR)"; set_r 3 $SLOT "$(jval $KEY HUE)"
-  set_r 4 $SLOT "$(jval $KEY SATURATION)"; set_r 5 $SLOT "$(jval $KEY SHARPNESS)"
-  set_r 6 $SLOT "$(jval $KEY CONTRAST)"
+  backup_slot "$SLOT" || { echo "REJECT: cannot back up slot $SLOT"; exit 1; }
+  set_r 0 $SLOT "$V0" && set_r 1 $SLOT "$V1" && set_r 2 $SLOT "$V2" &&
+    set_r 3 $SLOT "$V3" && set_r 4 $SLOT "$V4" && set_r 5 $SLOT "$V5" &&
+    set_r 6 $SLOT "$V6" || { echo "REJECT: slot write failed"; exit 1; }
+  if [ "$FILMLAB_PW" = "1" ]; then
+    pw_preenter_custom1 && pw_direct "$V0" "$V1" "$V2" "$V3" "$V4" "$V5" "$V6" --yes || true
+  fi
   # ★ 同样必须强制重读：cycle 恒定写 slot 9，enum 永远是 9，
   #   旧代码的 setusr 20 <9> 在第二次按 S1 时是同值空操作 → 按了没反应。
   pw_force_reload $(printf "0x%06x" $((0x140000 + ENUM)))
   echo $NEXT > $ST
   NTH=$((NEXT+1))
-  echo "[$NTH/$N] $(jlabel $KEY)  (key=$KEY, reload=$RELOAD)"
+  echo "[$NTH/$N] $(jlabel "$KEY")  (key=$KEY, reload=$RELOAD)"
   log "cycle -> [$NTH/$N] $KEY reload=$RELOAD"
   ;;
 
@@ -1290,7 +1369,8 @@ reload)
 #---------------------------------------------------------------
 pwpush)
   if [ "$SLOT" = "--yes" ] && [ -f /usr/lib/libnx500_native_features.so ]; then
-    [ -r "$D/reframe-color-check.sh" ] && sh "$D/reframe-color-check.sh" || exit 1
+    [ -r "$D/reframe-color-check.sh" ] || { echo "REJECT: missing $D/reframe-color-check.sh"; exit 1; }
+    sh "$D/reframe-color-check.sh" || exit 1
   fi
   # ★ ③ PW 直推（2026-10-09，ATTR_BUS_MCB 通道）：把配方的 7 维送进 ISP PW 引擎
   #   用法: pwpush <recipe> [--yes]      —— 默认 dry-run；--yes 真发
@@ -1353,7 +1433,11 @@ mkgui)
     jtable > "$TABLE_TMP" 2>/dev/null
     if [ -s "$TABLE_TMP" ]; then
       nx_swap "$TABLE_TMP" "$TBL" || { rm -f "$TABLE_TMP"; exit 1; }
-      printf '%s\n' "$RMD5" > "$TMD5F"
+      if command -v nx_put_str >/dev/null 2>&1; then
+        nx_put_str "$RMD5" "$TMD5F" || printf '%s\n' "$RMD5" > "$TMD5F"
+      else
+        printf '%s\n' "$RMD5" > "$TMD5F"
+      fi
     else
       rm -f "$TABLE_TMP"
     fi
@@ -1381,6 +1465,7 @@ mkgui)
   fi
 
   #先写头部（务必 LF 行尾 —— CRLF 会让 mod_gui 解析失败）
+  OUT_TMP="$OUT.$$.tmp"
   {
     echo "#====================================================================="
     echo "# gui_filmlab1b.NX500 —— FilmLab 一键配方（由filmlab.sh mkgui 自动生成）"
@@ -1390,7 +1475,7 @@ mkgui)
     echo "#   然后重新打开 mod_gui（或 telnet 执行 filmlab.sh mkgui）"
     echo "#格式：button|标签|命令"
     echo ""
-  } > "$OUT.tmp"
+  } > "$OUT_TMP"
 
   # ★ 单个 awk 生成本页按钮（原来每行 fork 3 次，18 行 = 54 次；这里 1 次）
   #   标签剥离 引号/逗号/CR/竖线（竖线会破坏 mod_gui 解析）；当前配方打 ★
@@ -1405,7 +1490,7 @@ mkgui)
       n++
       printf "button|%s|/opt/usr/nx-ks/filmlab.sh apply %s --fast\n", l, k
     }
-  ' "$TBL" >> "$OUT.tmp"
+  ' "$TBL" >> "$OUT_TMP"
 
   {
     echo ""
@@ -1415,10 +1500,10 @@ mkgui)
     fi
     echo "button|返回|@/opt/usr/nx-ks/gui_filmlab.NX500"
     echo "button|取消|/opt/usr/nx-ks/gui_exit.sh"
-  } >> "$OUT.tmp"
+  } >> "$OUT_TMP"
 
   # ★ 原子替换：mod_gui 只会看到完整菜单文件，绝不读到半成品
-  mv -f "$OUT.tmp" "$OUT" || exit 1
+  mv -f "$OUT_TMP" "$OUT" || { rm -f "$OUT_TMP"; exit 1; }
   # ★ 记录本次生成所用的输入指纹（下次比对；内容哈希，跨文件系统可靠）
   printf '%s\n' "$SIG" > "$SIGF"
 

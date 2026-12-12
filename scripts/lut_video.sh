@@ -28,7 +28,7 @@ stop_running() {
     if alive; then
         kill -TERM "$p" || return 1
         i=0
-        while alive && [ "$i" -lt 20 ]; do i=$((i+1));sleep 0.1;done
+        while alive && [ "$i" -lt 20 ]; do i=$((i+1));$B sleep 0.1;done
         if alive; then echo 'ERR watcher is still stopping';return 1;fi
     fi
 }
@@ -47,8 +47,13 @@ on|start)
     camera=$($B pidof di-camera-app)
     case "$camera" in ''|*[!0-9]*) echo 'ERR expected one camera process'; exit 1;; esac
     $B mkdir -p "$STATE" || exit 1
-    [ -x /usr/bin/setsid ] || { echo 'ERR setsid is missing';exit 1; }
-    /usr/bin/setsid "$BIN" watch "$camera" "$seconds" > "$LOG" 2>&1 < /dev/null 9>&- &
+    if [ -x /usr/bin/setsid ]; then
+        /usr/bin/setsid "$BIN" watch "$camera" "$seconds" > "$LOG" 2>&1 < /dev/null 9>&- &
+    elif [ -x "$B" ]; then
+        "$B" setsid "$BIN" watch "$camera" "$seconds" > "$LOG" 2>&1 < /dev/null 9>&- &
+    else
+        echo 'ERR setsid is missing'; exit 1
+    fi
     p=$!;printf '%s\n' "$p" > "$PIDFILE"
     printf '%s\n' "$seconds" > "$DURATION"
     i=0
@@ -57,10 +62,10 @@ on|start)
             if [ "$seconds" = 0 ]; then echo 'OK video LUT follows LUT apply/off';else echo "OK video LUT on (expires in $seconds seconds)";fi
             exit 0
         fi
-        if ! kill -0 "$p" 2>/dev/null; then cat "$LOG";exit 1;fi
-        i=$((i+1));sleep 0.1
+        if ! kill -0 "$p" 2>/dev/null; then cat "$LOG"; $B rm -f "$PIDFILE" "$DURATION"; exit 1;fi
+        i=$((i+1));$B sleep 0.1
     done
-    echo 'ERR watcher did not become ready';kill -TERM "$p" 2>/dev/null;exit 1
+    echo 'ERR watcher did not become ready';kill -TERM "$p" 2>/dev/null;$B rm -f "$PIDFILE" "$DURATION";exit 1
     ;;
 off|stop)
     control_lock || exit 1

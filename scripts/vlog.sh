@@ -67,7 +67,7 @@ engine_ok() { [ -f "$ENGINE" ] && [ ! -L "$ENGINE" ] && [ -x "$ENGINE" ]; }
 #     vlog.sh off                           # A18 回 a18_orig.bin + 清 policy
 ensure_run() {
     [ -d "$RUN" ] || $BB mkdir -p "$RUN" 2>/dev/null
-    [ -d /mnt/mmc/NXDEMO51 ] || $BB mkdir -p /mnt/mmc/NXDEMO51 2>/dev/null
+    [ -d /mnt/mmc/NXDEMO51/logs ] || $BB mkdir -p /mnt/mmc/NXDEMO51/logs 2>/dev/null
 }
 
 # TC 曲线（tc.sh）与 V-Log 改的是同一条 gamma：TC 直接写 p7 gamma 对象的
@@ -91,19 +91,40 @@ field() { printf '%s\n' "$1" | $BB sed -n "s/^$2=//p" | $BB head -n 1; }
 do_curve() {   # $1 = toggle | log | restore
     need_engine || return 3
     ensure_run
-    # 只挡「上曲线」这一侧；off 任何时候都放行 —— 黑屏时那是唯一的自救。
-    marker=$RUN/.prepare-stamp
-    [ -d "$RUN" ] && : > "$marker"
+    # 只挡「上曲线」这一侧；off 及从 LOG 态 toggle 回原厂一律放行 —— 黑屏时那是唯一的自救。
     case "$1" in
-    toggle|log)
+    log)
         if tc_custom; then
             say BLOCKED TC_CURVE_CUSTOM
             pop "先 TC 曲线回原厂（tc.sh off）" 4
             return 4
         fi ;;
+    toggle)
+        if [ ! -e "$RUN/clean-log.policy" ] && tc_custom; then
+            say BLOCKED TC_CURVE_CUSTOM
+            pop "先 TC 曲线回原厂（tc.sh off）" 4
+            return 4
+        fi ;;
+    esac
+    # 清掉上次残留的 prepare 日志，避免 busybox 整秒 -nt 竞态漏读本次失败原因
+    case "$1" in
+    toggle|log) $BB rm -f "$RUN/clean-log-prepare.log" 2>/dev/null ;;
     esac
     out=$("$ENGINE" "$1" 2>&1)
     rc=$?
+    # 首次装机未手动跑过「放行检查」时，/opt/usr/nx-lut-lite/state/usb-config 尚未初始化，
+    # nxl-usb-guard 会拒载并映射为 USB_CONNECTED_OR_UNAVAILABLE。这里自动补齐私有状态层后重试一次。
+    if [ "$rc" != 0 ] && [ "$1" != restore ]; then
+        _r0=$(field "$out" reason)
+        if [ "$_r0" = USB_CONNECTED_OR_UNAVAILABLE ] && [ ! -d /opt/usr/nx-lut-lite/state/usb-config ] && [ -x "$ARM" ]; then
+            "$ARM" arm >/dev/null 2>&1 || :
+            if [ -d /opt/usr/nx-lut-lite/state/usb-config ]; then
+                $BB rm -f "$RUN/clean-log-prepare.log" 2>/dev/null
+                out=$("$ENGINE" "$1" 2>&1)
+                rc=$?
+            fi
+        fi
+    fi
     printf '%s\n' "$out"
     if [ "$rc" != 0 ]; then
         reason=$(field "$out" reason)
@@ -113,7 +134,7 @@ do_curve() {   # $1 = toggle | log | restore
         # 面板的状态行会显示我们 echo 出来的 `ERR ...` 那一行 —— 弹窗会被
         # 面板自己挡住，靠弹窗等于没提示。
         hint=
-        if [ -r "$RUN/clean-log-prepare.log" ] && [ "$RUN/clean-log-prepare.log" -nt "$marker" ]; then
+        if [ -r "$RUN/clean-log-prepare.log" ]; then
             hint=$($BB sed -n 's/^ERR //p' "$RUN/clean-log-prepare.log" | $BB head -n 1)
         fi
         case "$hint" in

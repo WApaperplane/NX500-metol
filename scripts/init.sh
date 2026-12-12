@@ -57,7 +57,12 @@ if [ -f "$DB/dropbear" ]; then
 		chmod 600 /root/.ssh/authorized_keys 2>/dev/null
 	fi
 	if [ -z "$($BB pidof dropbear 2>/dev/null)" ]; then
-		$BB setsid "$DB/run.sh" -F -B -p 22 \
+		DB_AUTH="-B"
+		if [ -f "$DB/pubkey_only" ] && [ -s "$DB/authorized_keys" ]; then
+			DB_AUTH="-s -g"
+		fi
+		# shellcheck disable=SC2086
+		$BB setsid "$DB/run.sh" -F $DB_AUTH -p 22 \
 			-r "$DB/dropbear_ed25519_host_key" >>/tmp/db.log 2>&1 </dev/null &
 	fi
 fi

@@ -123,10 +123,8 @@ unit_point_to_launcher() {
     grep -q '^\[Service\]' "$tmp" || { rm -f "$tmp"; rw_off; return 1; }
     [ "$(grep -c '^ExecStart=' "$tmp" 2>/dev/null | head -1)" = 1 ] || { rm -f "$tmp"; rw_off; return 1; }
     sync
-    if ! rm -f "$UNIT"; then
-        rm -f "$tmp"; rw_off; return 1
-    fi
-    if ! mv "$tmp" "$UNIT"; then
+    # rootfs 为 ext4：直接 mv -f 原子替换，避免先 rm -f 人为制造 unit 缺失的断电窗口
+    if ! mv -f "$tmp" "$UNIT"; then
         rm -f "$tmp"
         unit_reinstate || :
         rw_off

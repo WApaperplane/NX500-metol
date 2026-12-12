@@ -3,24 +3,35 @@
 Samsung NX500 / NX1（Tizen / DRIMe5）增强固件 mod，基于社区上游
 [`ottokiksmaler/nx500_nx1_modding`](https://github.com/ottokiksmaler/nx500_nx1_modding) 改造与扩展。
 
-**仓库** [WApaperplane/metol](https://github.com/WApaperplane/metol)（fork；默认分支 `nxwa`）·
+**仓库** [WApaperplane/NX500-metol](https://github.com/WApaperplane/NX500-metol)（fork；默认分支 `nxwa`）·
 **许可** AGPL-3.0（血缘见 [ATTRIBUTION.md](ATTRIBUTION.md)）·
-**下载** [Releases](https://github.com/WApaperplane/metol/releases)
+**下载** [Releases](https://github.com/WApaperplane/NX500-metol/releases)
 
 > English version: [README_EN.md](README_EN.md)
 
-**最新 1.15.11** — 双语 × 双固件变体，每次发版四个包：
+**最新 1.15.12** — 双语 × 双固件变体，每次发版四个包：
 
 | 包 | 适用固件 | 说明 |
 |---|---|---|
-| `Metol-1.15.11.zip` | **原厂 1.12**（app / p7 未改装） | 中文包 |
-| `Metol-1.15.11-EN.zip` | 原厂 1.12 | 英文菜单 / 英文 NXUI 面板 / 英文 README |
-| `Metol-1.15.11-reframe.zip` | **已刷 Reframe V1.53+** | 中文包，gamma 闭包按 Reframe 的 app 指纹重建 |
-| `Metol-1.15.11-reframe-EN.zip` | 已刷 Reframe V1.53+ | 英文版 |
+| `Metol-1.15.12.zip` | **原厂 1.12**（app / p7 未改装） | 中文包 |
+| `Metol-1.15.12-EN.zip` | 原厂 1.12 | 英文菜单 / 英文 NXUI 面板 / 英文 README |
+| `Metol-1.15.12-reframe.zip` | **已刷 Reframe V1.53+** | 中文包，gamma 闭包按 Reframe 的 app 指纹重建 |
+| `Metol-1.15.12-reframe-EN.zip` | 已刷 Reframe V1.53+ | 英文版 |
 
-**怎么判**：机身有 `/usr/lib/libnx500_native_features.so` 就是 Reframe，用 `-reframe` 包；
-否则用原厂包。`gamma-log117-install.sh` 会自动判定并把不匹配的包拒掉（`VARIANT_MISMATCH`）。
-选错不会砖：install.sh 对闭包安装失败一律 `|| true`，日志在 `/tmp/nx-ks-gamma.log`。
+### 与 Reframe 固件配合使用
+
+Metol 同时支持**三星原厂 1.12 固件**与社区的 **Reframe 固件（V1.53+）**：
+
+- **分工清晰**：眼控对焦（Portrait6 / EyeAF）与部分原生菜单能力现已由 **Reframe 固件**在底层直接实现，因此 Metol 自 1.15.12 起**不再在发行包中重复携带 Portrait6/EyeAF**，大幅缩减安装包与机身 p14 占用；Metol 专注提供 NXUI 3D LUT / FilmLab 面板、V-Log 曲线控制、快速直推、SSH、5G Wi-Fi 与无线相册下载等上层增强能力。
+- **自动识别与防冲突**：机身存在 `/usr/lib/libnx500_native_features.so` 即视为 Reframe 固件，应使用 `-reframe` 包；否则用原厂包。`install.sh` 与 `gamma-log117-install.sh` 会自动判定固件变体并拒绝误装（`VARIANT_MISMATCH`，日志见 `/tmp/nx-ks-gamma.log`，选错不会砖）。同时 `reframe-color-check.sh` 会在应用 LUT / FilmLab 前只读校验 Reframe 原生画面向导 LUT 开关状态，防止两边同时写表冲突。
+
+### 1.15.12 重点改进
+
+- **3D LUT 热切快路径 + 底层工具升级**：同一会话内连续换表跳过重复登记表写入，实机切换延迟由 ~290 ms 降至 **~150 ms（−48%）**；`nx_slotwrite.arm` / `nx_lutptr.arm` / `nx_lutload.arm` 改 32-bit 原子读写与空闲零哈希，降低单核负载。
+- **FilmLab 提速与加固**：随包交付 6 KB 极速直推工具 `pwfast.arm`（7 维推送 ~74 ms vs 旧版 `pwsend.arm` ~400 ms）；`filmlab.conf` 改为安全键值解析（不再直接 `source`）；修复 `filmlab.sh check` / `wbdump` / `recipelib.sh`（支持内置存储与 CRLF）。
+- **Reframe 安装链与 V-Log 放行修复**：修复 `install.sh` 漏触发 `log117-reframe` 安装、`gamma-log117-install.sh` 变体判定与 `VARIANT_MISMATCH`、`vlog.sh` 自动创建 `/mnt/mmc/NXDEMO51/logs` 并自动初始化 `usb-guard` 私有状态、`preflight.sh` 改查机内 `$KS/gamma`。
+- **无线相册与安全加固**：新增 1.8 KB 静态工具 `nxrange.arm`（64 位 `_llseek` 零读放大分片，支持 >2 GB 4K 视频），`download-cgi` 放行 `.SRW` 原片下载；加固 `push-cgi` / `capdtm-cgi` / `thumb-cgi`（防路径与符号链接逃逸、支持可选 `.api-token`）；Dropbear 支持 `pubkey_only` 仅公钥模式；修复 `pwrlog.sh` 日志轮转、`gen_menu.sh` NX1 识别、`nxui.sh` 新卡种子兜底与 `uninstall.sh` 卸载安全回滚。
+- **发行包瘦身**：剔除 Portrait6、PC 端工具、重复 glibc 与 C 源码，单包体积显著减小。
 
 Release 说明中英并列。
 
@@ -507,7 +518,7 @@ sh /opt/usr/nx-ks/vlog.sh gate      # 放行检查，明细在 /tmp/nx-p0/vlog-g
 | 平台 | NX500 固件 **1.12**（全部功能实机验证） | NX1 1.41 可装，但 LUT / FilmLab / NXUI 未在 NX1 上启用；其它固件版本拒绝安装 |
 | 色彩 | **sRGB** 输出下取景与 JPEG 成片颜色可信（86 张随包表的基准，其中 34 张按实测输入域生成） | **AdobeRGB 会生效但颜色未标定**；相机智能滤镜（枚举 14–18）走另一条动态 24 档路径，不覆盖 |
 | 载体 | **JPEG 成片 + 取景器 + 录像（首帧即带表）** | **RAW（`.SRW`）不承诺被 LUT 烘焙**；地基只有 8bit 4:2:0（10bit 不可达，内置 gamma 接口无消费者）；录像已实测 4 分钟长录，多帧率组合未覆盖 |
-| V-Log | **相机级 gamma 开关**，取景与成片同时变；要求 A18 回原厂 + PW 中性 + 未插 USB 才放行 | 曲线引擎（RC5 `gamma-reload.sh`）**默认不随包安装**，要手动放进 `$D/gamma/`；开了 log 之后 LUT / FilmLab 的判断基准全变，需重新选表 |
+| V-Log | **相机级 gamma 开关**，取景与成片同时变；要求 A18 回原厂 + PW 中性 + 未插 USB 才放行 | 引擎（Log117 / Log117-reframe）随包自动装入 `$D/gamma/`（只装不激活）；开了 log 之后 LUT / FilmLab 的判断基准全变，需重新选表；Reframe 底座最后一步 DMA 握手仍在适配中 |
 | 生效 | LUT 写内存后**自动装载**（等取景帧结束，无需按键） | **开机即生效做不到** —— 断电/重启回原厂，要持久化得改固件镜像 |
 | 触发 | `nx_lutload.arm once` 复刻 p7 的 Load 写序，用 `CORE RSZ_OUT1_EOF` 帧事件对齐 | 息屏或 `di-camera-app` 不在时 ISP 不取景，DMA 完成中断不会来 —— 此时退回「半按一次」 |
 | 形态 | 不刷机、不改分区，可双向回滚（A2 是唯一可选的 p7 写入） | 不改固件分区 ⇒ 重启即回原厂（LUT 写入是内存操作） |

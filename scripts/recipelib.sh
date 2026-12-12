@@ -27,8 +27,31 @@
 set -u
 
 D=/opt/usr/nx-ks
+DATA=${NXWA_DATA_ROOT:-/opt/usr/nxwa-data}
 BB=$D/busybox
-LAB=/mnt/mmc/filmlab
+if [ -r "$D/storage-config.sh" ]; then
+    . "$D/storage-config.sh" || exit 1
+elif [ -e "$DATA/storage.conf" ] || [ -L "$DATA/storage.conf" ]; then
+    echo 'ERR storage config reader missing' >&2; exit 1
+fi
+if [ -n "${FILMLAB_LAB:-}" ]; then
+    LAB=$FILMLAB_LAB
+elif [ "${FILMLAB_STORAGE:-}" = auto ]; then
+    LAB=$(NXWA_FILMLAB_ROOT="$D" sh "$D/filmlab-select.sh") || exit 1
+elif [ "${FILMLAB_STORAGE:-}" = internal ]; then
+    NXWA_FILMLAB_ROOT="$D" sh "$D/filmlab-internal-init.sh" >/dev/null || exit 1
+    LAB=$DATA/filmlab
+elif [ -n "${FILMLAB_STORAGE:-}" ] && [ "$FILMLAB_STORAGE" != sd ]; then
+    echo 'ERR invalid FILMLAB_STORAGE' >&2; exit 1
+else
+    LAB=/mnt/mmc/filmlab
+fi
+case "$LAB" in
+    /*) case "$LAB" in *[!a-zA-Z0-9_./-]*) echo 'ERR invalid FILMLAB_LAB' >&2; exit 1 ;; esac ;;
+    *) echo 'ERR FILMLAB_LAB must be absolute' >&2; exit 1 ;;
+esac
+FILMLAB_LAB=$LAB
+export FILMLAB_LAB
 RECIPE=$LAB/recipes.json
 TXT=$LAB/recipes.txt
 BAKDIR=$LAB/_backup
@@ -68,7 +91,7 @@ surgery() {
     act=${1:-list}; want=${2:-}; dir=${3:-}
     $BB awk -v act="$act" -v want="$want" -v dir="$dir" '
         function ltrim(s) { sub(/^[ \t]+/, "", s); return s }
-        { line[NR] = $0 }
+        { sub(/\r$/, "", $0); line[NR] = $0 }
         END {
             # 1. 定位 recipes 段（到 presets 之前）
             rstart = 0; rend = 0
@@ -178,7 +201,7 @@ count_keys() {
 
 re_export() {
     [ -x "$ENGINE" ] || return 0
-    sh "$ENGINE" export > /tmp/recipelib-export.log 2>&1 || return 1
+    FILMLAB_LAB="$LAB" sh "$ENGINE" export > /tmp/recipelib-export.log 2>&1 || return 1
     return 0
 }
 
@@ -219,7 +242,7 @@ move)
     case "$dir" in up|down|top) ;; *) die "usage: recipelib.sh move <key> up|down|top" ;; esac
     before=$(count_keys)
     bak=$(backup_now) || die "backup failed"
-    cand=$BAKDIR/.cand
+    cand=$(nx_ram filmlab)/.cand.$$
     surgery move "$key" "$dir" > "$cand" || { $BB rm -f "$cand"; die "surgery failed"; }
     commit "$cand" "$before" "$bak"
     $BB rm -f "$cand"
@@ -231,7 +254,7 @@ del)
     valid_key "$key" || die "bad key"
     before=$(count_keys)
     bak=$(backup_now) || die "backup failed"
-    cand=$BAKDIR/.cand
+    cand=$(nx_ram filmlab)/.cand.$$
     surgery del "$key" > "$cand" || { $BB rm -f "$cand"; die "surgery failed"; }
     commit "$cand" "$((before - 1))" "$bak"
     $BB rm -f "$cand"

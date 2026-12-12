@@ -74,8 +74,7 @@ esac
     cp "$SRC/$f" "$tmp" 2>/dev/null || { rm -f "$tmp"; die "RVF_WRITE_FAILED:$f"; }
     chmod "${2:-644}" "$tmp" 2>/dev/null
     [ "$(sha "$tmp")" = "$(sha "$SRC/$f")" ] || { rm -f "$tmp"; die "RVF_WRITE_SHORT:$f"; }
-    rm -f "$DST/$f" 2>/dev/null
-    mv "$tmp" "$DST/$f" 2>/dev/null || { rm -f "$tmp"; die "RVF_PUBLISH_FAILED:$f"; }
+    mv -f "$tmp" "$DST/$f" 2>/dev/null || { rm -f "$tmp"; die "RVF_PUBLISH_FAILED:$f"; }
 }
 
 case "${1:-status}" in
@@ -92,19 +91,25 @@ install)
     # manifest 都会被换。只备三个二进制的话，回滚后旧 bin 配新网页/新清单，
     # 既可能被哈希门拒绝，也可能行为不兼容。
     # 记录一份清单，回滚时用它区分"原本有（还原）"和"原本没有（删除）"。
-    : >"$BACKUP/.inventory" || die RVF_BACKUP_UNWRITABLE
-    for f in $RUNTIME; do
-        if [ -f "$DST/$f" ] && [ ! -L "$DST/$f" ]; then
-            printf 'present %s\n' "$f" >>"$BACKUP/.inventory"
-            if [ ! -f "$BACKUP/$f" ]; then
-                case "$f" in */*) mkdir -p "$BACKUP/${f%/*}" 2>/dev/null ;; esac
-                cp "$DST/$f" "$BACKUP/$f" || die "RVF_BACKUP_FAILED:$f"
-                [ "$(sha "$BACKUP/$f")" = "$(sha "$DST/$f")" ] || die "RVF_BACKUP_SHORT:$f"
+    # 仅在首次安装（无 .inventory）时记录原始基线并备份，重复 install 不覆盖初始快照，
+    # 避免二次安装把原 absent 的新文件记成 present 而破坏 rollback。
+    if [ ! -f "$BACKUP/.inventory" ]; then
+        inv_tmp="$BACKUP/.inventory.new.$$"
+        : >"$inv_tmp" || die RVF_BACKUP_UNWRITABLE
+        for f in $RUNTIME; do
+            if [ -f "$DST/$f" ] && [ ! -L "$DST/$f" ]; then
+                printf 'present %s\n' "$f" >>"$inv_tmp"
+                if [ ! -f "$BACKUP/$f" ]; then
+                    case "$f" in */*) mkdir -p "$BACKUP/${f%/*}" 2>/dev/null ;; esac
+                    cp "$DST/$f" "$BACKUP/$f" || { rm -f "$inv_tmp"; die "RVF_BACKUP_FAILED:$f"; }
+                    [ "$(sha "$BACKUP/$f")" = "$(sha "$DST/$f")" ] || { rm -f "$inv_tmp"; die "RVF_BACKUP_SHORT:$f"; }
+                fi
+            else
+                printf 'absent %s\n' "$f" >>"$inv_tmp"
             fi
-        else
-            printf 'absent %s\n' "$f" >>"$BACKUP/.inventory"
-        fi
-    done
+        done
+        mv -f "$inv_tmp" "$BACKUP/.inventory" || { rm -f "$inv_tmp"; die RVF_BACKUP_UNWRITABLE; }
+    fi
     for f in $RUNTIME; do
         case "$f" in
             bin/*|wifi.sh) put "$f" 755 ;;
@@ -133,8 +138,12 @@ rollback)
             [ -f "$BACKUP/$f" ] || die "RVF_BACKUP_MISSING:$f"
             tmp="$DST/$f.restore.$$"
             cp "$BACKUP/$f" "$tmp" || die "RVF_ROLLBACK_WRITE:$f"
+            case "$f" in
+                bin/*|wifi.sh) chmod 755 "$tmp" 2>/dev/null ;;
+                *) chmod 644 "$tmp" 2>/dev/null ;;
+            esac
             [ "$(sha "$tmp")" = "$(sha "$BACKUP/$f")" ] || { rm -f "$tmp"; die "RVF_ROLLBACK_SHORT:$f"; }
-            rm -f "$DST/$f"; mv "$tmp" "$DST/$f" || die "RVF_ROLLBACK_PUBLISH:$f"
+            mv -f "$tmp" "$DST/$f" || { rm -f "$tmp"; die "RVF_ROLLBACK_PUBLISH:$f"; }
         else
             # 安装时原本不存在 => 回滚要把它删掉，否则留下半套新版
             rm -f "$DST/$f" 2>/dev/null
